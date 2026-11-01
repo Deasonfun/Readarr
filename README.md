@@ -50,6 +50,18 @@ Note that only one type of a given book is supported. If you want both an audiob
 
 This branch adds a search-only Soulseek indexer and matching slskd download client for ebooks and audiobooks. See [slskd setup and limitations](docs/slskd.md).
 
+## Local metadata companion bundle
+
+Run this fork with a local rreading-glasses metadata service and private PostgreSQL cache, or keep an existing Readarr and run only the companions. See [bundle setup, verification and migration precautions](docs/bundle.md).
+
+```sh
+python3 scripts/setup-bundle.py
+docker compose up -d --wait
+python3 scripts/verify-metadata.py
+```
+
+Use the optional `app` profile to build and run this checkout's Readarr image. The bundle keeps external metadata URLs configurable and does not automatically migrate an existing library.
+
 ## Support
 
 [![Wiki](https://img.shields.io/badge/servarr-wiki-181717.svg?maxAge=60)](https://wiki.servarr.com/readarr)

@@ -264,7 +264,7 @@ namespace NzbDrone.Core.Configuration
 
         public string MetadataSource
         {
-            get { return GetValue("MetadataSource", ""); }
+            get { return GetValue("MetadataSource", Environment.GetEnvironmentVariable("READARR_METADATA_SOURCE") ?? ""); }
 
             set { SetValue("MetadataSource", value); }
         }
