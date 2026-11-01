@@ -46,6 +46,10 @@ Note that only one type of a given book is supported. If you want both an audiob
 * Full integration with Calibre (add to library, conversion) (Requires Calibre Content Server)
 * And a beautiful UI
 
+## Soulseek / slskd integration
+
+This branch adds a search-only Soulseek indexer and matching slskd download client for ebooks and audiobooks. See [slskd setup and limitations](docs/slskd.md).
+
 ## Support
 
 [![Wiki](https://img.shields.io/badge/servarr-wiki-181717.svg?maxAge=60)](https://wiki.servarr.com/readarr)

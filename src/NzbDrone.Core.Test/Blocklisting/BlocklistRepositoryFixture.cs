@@ -28,6 +28,18 @@ namespace NzbDrone.Core.Test.Blocklisting
         }
 
         [Test]
+        public void should_persist_soulseek_release_identity()
+        {
+            _blocklist.Protocol = NzbDrone.Core.Indexers.DownloadProtocol.Soulseek;
+            _blocklist.ReleaseGuid = "slskd:stable-peer-manifest";
+
+            Subject.Insert(_blocklist);
+
+            Subject.Get(_blocklist.Id).ReleaseGuid.Should().Be(_blocklist.ReleaseGuid);
+            Subject.Get(_blocklist.Id).Protocol.Should().Be(_blocklist.Protocol);
+        }
+
+        [Test]
         public void should_be_able_to_write_to_database()
         {
             Subject.Insert(_blocklist);

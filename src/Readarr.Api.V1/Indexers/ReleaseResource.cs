@@ -6,6 +6,7 @@ using NzbDrone.Core.DecisionEngine;
 using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
+using NzbDrone.Core.Soulseek;
 using Readarr.Api.V1.CustomFormats;
 using Readarr.Http.REST;
 
@@ -49,6 +50,7 @@ namespace Readarr.Api.V1.Indexers
         public int? Seeders { get; set; }
         public int? Leechers { get; set; }
         public DownloadProtocol Protocol { get; set; }
+        public SoulseekRelease Soulseek { get; set; }
         public int IndexerFlags { get; set; }
 
         // Sent when queuing an unknown release
@@ -113,6 +115,7 @@ namespace Readarr.Api.V1.Indexers
                 Seeders = torrentInfo.Seeders,
                 Leechers = (torrentInfo.Peers.HasValue && torrentInfo.Seeders.HasValue) ? (torrentInfo.Peers.Value - torrentInfo.Seeders.Value) : (int?)null,
                 Protocol = releaseInfo.DownloadProtocol,
+                Soulseek = releaseInfo.Soulseek,
                 IndexerFlags = (int)indexerFlags,
             };
         }
@@ -146,6 +149,7 @@ namespace Readarr.Api.V1.Indexers
             model.IndexerId = resource.IndexerId;
             model.Indexer = resource.Indexer;
             model.DownloadProtocol = resource.Protocol;
+            model.Soulseek = resource.Soulseek;
             model.PublishDate = resource.PublishDate.ToUniversalTime();
 
             return model;

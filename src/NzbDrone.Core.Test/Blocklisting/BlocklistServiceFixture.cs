@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using FluentAssertions;
 using Moq;
 using NUnit.Framework;
 using NzbDrone.Core.Blocklisting;
 using NzbDrone.Core.Download;
+using NzbDrone.Core.Indexers;
+using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Qualities;
 using NzbDrone.Core.Test.Framework;
 
@@ -32,6 +35,36 @@ namespace NzbDrone.Core.Test.Blocklisting
             _event.Data.Add("indexer", "nzbs.org");
             _event.Data.Add("protocol", "1");
             _event.Data.Add("message", "Marked as failed");
+        }
+
+        [Test]
+        public void should_preserve_soulseek_identity_from_failed_grab_history()
+        {
+            _event.Data["protocol"] = "3";
+            _event.Data["guid"] = "slskd:peer-a-manifest";
+
+            Subject.Handle(_event);
+
+            Mocker.GetMock<IBlocklistRepository>().Verify(r => r.Insert(It.Is<Blocklist>(b =>
+                b.Protocol == DownloadProtocol.Soulseek && b.ReleaseGuid == "slskd:peer-a-manifest")), Times.Once());
+        }
+
+        [TestCase("slskd:peer-a-manifest", true)]
+        [TestCase("slskd:peer-b-manifest", false)]
+        public void should_only_block_same_soulseek_manifest(string guid, bool blocked)
+        {
+            Mocker.GetMock<IBlocklistRepository>().Setup(r => r.BlocklistedByTitle(123, "Author - Book.epub"))
+                .Returns(new List<Blocklist>
+                {
+                    new Blocklist { Protocol = DownloadProtocol.Soulseek, ReleaseGuid = "slskd:peer-a-manifest" }
+                });
+
+            Subject.Blocklisted(123, new ReleaseInfo
+            {
+                Title = "Author - Book.epub",
+                Guid = guid,
+                DownloadProtocol = DownloadProtocol.Soulseek
+            }).Should().Be(blocked);
         }
 
         [Test]

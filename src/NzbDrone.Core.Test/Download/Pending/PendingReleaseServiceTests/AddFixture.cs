@@ -9,6 +9,7 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.DecisionEngine;
 using NzbDrone.Core.Download.Pending;
+using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Parser;
 using NzbDrone.Core.Parser.Model;
 using NzbDrone.Core.Profiles.Qualities;
@@ -113,6 +114,29 @@ namespace NzbDrone.Core.Test.Download.Pending.PendingReleaseServiceTests
         [Test]
         public void should_add()
         {
+            Subject.Add(_temporarilyRejected, PendingReleaseReason.Delay);
+
+            VerifyInsert();
+        }
+
+        [Test]
+        public void should_not_duplicate_soulseek_manifest_when_rediscovered_later()
+        {
+            _release.DownloadProtocol = DownloadProtocol.Soulseek;
+            GivenHeldRelease(_release.Title, _release.Indexer, _release.PublishDate.AddHours(-1));
+
+            Subject.Add(_temporarilyRejected, PendingReleaseReason.Delay);
+
+            VerifyNoInsert();
+        }
+
+        [Test]
+        public void should_keep_distinct_soulseek_peers_with_same_title_and_date()
+        {
+            _release.DownloadProtocol = DownloadProtocol.Soulseek;
+            GivenHeldRelease(_release.Title, _release.Indexer, _release.PublishDate);
+            _heldReleases[0].Release.Guid = "another-peer-manifest";
+
             Subject.Add(_temporarilyRejected, PendingReleaseReason.Delay);
 
             VerifyInsert();

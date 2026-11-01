@@ -23,6 +23,13 @@ namespace NzbDrone.Core.DecisionEngine.Specifications
 
         public virtual Decision IsSatisfiedBy(RemoteBook subject, SearchCriteriaBase searchCriteria)
         {
+            // Soulseek is opted into through its search-only indexer. Torrent/Usenet
+            // delay-profile switches do not describe this protocol.
+            if (subject.Release.DownloadProtocol == DownloadProtocol.Soulseek)
+            {
+                return Decision.Accept();
+            }
+
             var delayProfile = _delayProfileService.BestForTags(subject.Author.Tags);
 
             if (subject.Release.DownloadProtocol == DownloadProtocol.Usenet && !delayProfile.EnableUsenet)

@@ -7,6 +7,7 @@ using FizzWare.NBuilder;
 using Moq;
 using NUnit.Framework;
 using NzbDrone.Common.Http;
+using NzbDrone.Common.TPL;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Download;
 using NzbDrone.Core.Download.Clients;
@@ -75,6 +76,35 @@ namespace NzbDrone.Core.Test.Download
             mock.SetupGet(v => v.Protocol).Returns(DownloadProtocol.Torrent);
 
             return mock;
+        }
+
+        [Test]
+        public async Task should_route_soulseek_without_http_download_throttling()
+        {
+            _parseResult.Release.DownloadProtocol = DownloadProtocol.Soulseek;
+            _parseResult.Release.DownloadUrl = "slskd://release/manifest-id";
+            var client = WithUsenetClient();
+            client.SetupGet(c => c.Protocol).Returns(DownloadProtocol.Soulseek);
+            client.Setup(c => c.Download(_parseResult, It.IsAny<IIndexer>())).ReturnsAsync("slskd:job-id");
+
+            await Subject.DownloadReport(_parseResult, null);
+
+            client.Verify(c => c.Download(_parseResult, It.IsAny<IIndexer>()), Times.Once());
+            Mocker.GetMock<IRateLimitService>().Verify(c => c.WaitAndPulseAsync(It.IsAny<string>(), It.IsAny<TimeSpan>()), Times.Never());
+            VerifyEventPublished<BookGrabbedEvent>();
+        }
+
+        [Test]
+        public void should_reject_explicit_client_with_wrong_protocol()
+        {
+            _parseResult.Release.DownloadProtocol = DownloadProtocol.Soulseek;
+            var client = WithTorrentClient();
+            Mocker.GetMock<IProvideDownloadClient>().Setup(c => c.Get(42)).Returns(client.Object);
+
+            Assert.ThrowsAsync<DownloadClientRejectedReleaseException>(() => Subject.DownloadReport(_parseResult, 42));
+
+            client.Verify(c => c.Download(It.IsAny<RemoteBook>(), It.IsAny<IIndexer>()), Times.Never());
+            VerifyEventNotPublished<BookGrabbedEvent>();
         }
 
         [Test]

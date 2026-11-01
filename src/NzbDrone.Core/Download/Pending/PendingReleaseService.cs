@@ -480,7 +480,15 @@ namespace NzbDrone.Core.Download.Pending
 
         private static Func<PendingRelease, bool> MatchingReleasePredicate(ReleaseInfo release)
         {
-            return p => p.Title == release.Title &&
+            if (release.DownloadProtocol == DownloadProtocol.Soulseek)
+            {
+                return p => p.Release.DownloadProtocol == DownloadProtocol.Soulseek &&
+                            p.Release.Guid == release.Guid &&
+                            p.Release.IndexerId == release.IndexerId;
+            }
+
+            return p => p.Release.DownloadProtocol == release.DownloadProtocol &&
+                        p.Title == release.Title &&
                         p.Release.PublishDate == release.PublishDate &&
                         p.Release.Indexer == release.Indexer;
         }
