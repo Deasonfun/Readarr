@@ -30,6 +30,7 @@ namespace NzbDrone.Core.Soulseek
     {
         public string Id { get; set; }
         public bool IsComplete { get; set; }
+        public long ResponseCount { get; set; }
     }
 
     public class SoulseekRelease

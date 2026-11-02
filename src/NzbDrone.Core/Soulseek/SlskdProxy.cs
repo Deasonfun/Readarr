@@ -79,8 +79,10 @@ namespace NzbDrone.Core.Soulseek
         private static T Read<T>(HttpResponse response) => JsonSerializer.Deserialize<T>(response.Content, JsonOptions) ?? throw new InvalidOperationException("slskd returned an empty response");
 
         public async Task TestConnection(ISlskdSettings settings) => await Send(settings, "session", HttpMethod.Get);
+        // Settings/callers use seconds. slskd passes this wire value to Soulseek.NET
+        // as milliseconds; small second-valued integers end searches before peers reply.
         public async Task<SlskdSearch> CreateSearch(ISlskdSettings settings, string query, int timeoutSeconds) =>
-            Read<SlskdSearch>(await Send(settings, "searches", HttpMethod.Post, new { searchText = query, searchTimeout = Math.Max(5, timeoutSeconds) }));
+            Read<SlskdSearch>(await Send(settings, "searches", HttpMethod.Post, new { searchText = query, searchTimeout = Math.Clamp(timeoutSeconds, 5, 120) * 1000 }));
         public async Task<SlskdSearch> GetSearch(ISlskdSettings settings, string id) => Read<SlskdSearch>(await Send(settings, "searches/" + Segment(id), HttpMethod.Get));
         public async Task<List<SlskdResponse>> GetResponses(ISlskdSettings settings, string id) => Read<List<SlskdResponse>>(await Send(settings, "searches/" + Segment(id) + "/responses", HttpMethod.Get));
         public async Task StopSearch(ISlskdSettings settings, string id) => await Send(settings, "searches/" + Segment(id), HttpMethod.Put);

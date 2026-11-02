@@ -77,6 +77,7 @@ namespace NzbDrone.Core.Indexers.Slskd
             var clock = Stopwatch.StartNew();
             var discovered = DateTime.UtcNow;
             string searchId = null;
+            var stopAttempted = false;
             try
             {
                 // Readarr query properties are URL-style '+' separated, slskd expects words.
@@ -134,6 +135,47 @@ namespace NzbDrone.Core.Indexers.Slskd
                         throw new InvalidOperationException("slskd returned no search state.");
                     }
                 }
+
+                // slskd may buffer the response array until the search completes/stops, even
+                // while its counters show peers/files. Flush before taking the final snapshot;
+                // stopping only in finally would publish results immediately before deleting them.
+                stopAttempted = true;
+                try
+                {
+                    await WithinBudget(_proxy.StopSearch(Settings, searchId).WaitAsync(CleanupBudget), clock);
+                }
+                catch (Exception)
+                {
+                    _logger.Debug("Unable to stop the slskd search before taking its final snapshot.");
+                }
+
+                // Stop acknowledges cancellation before result persistence necessarily finishes.
+                // Counters can be populated while /responses is still empty, so allow the
+                // remaining wall-clock budget for that final snapshot to become visible.
+                while (true)
+                {
+                    responses = await WithinBudget(_proxy.GetResponses(Settings, searchId), clock) ?? responses;
+                    if (search.IsComplete && (search.ResponseCount == 0 || responses.Count > 0))
+                    {
+                        break;
+                    }
+
+                    var remaining = SearchBudget - clock.Elapsed;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(remaining < PollInterval ? remaining : PollInterval);
+                    if (clock.Elapsed >= SearchBudget)
+                    {
+                        break;
+                    }
+
+                    search = await WithinBudget(_proxy.GetSearch(Settings, searchId), clock) ?? search;
+                }
+
+                _logger.Info("slskd search received {0} peer responses containing {1} public files.", responses.Count, responses.Sum(r => r?.Files?.Count ?? 0));
 
                 var limit = Math.Clamp(Settings.ResultLimit ?? 1000, 1, 1000);
                 var browseFailed = false;
@@ -208,11 +250,19 @@ namespace NzbDrone.Core.Indexers.Slskd
             {
                 if (!string.IsNullOrWhiteSpace(searchId))
                 {
-                    await CleanupSearch(searchId);
+                    await CleanupSearch(searchId, !stopAttempted);
                 }
             }
 
-            return CleanupReleases(releases).Take(Math.Clamp(Settings.ResultLimit ?? 1000, 1, 1000)).ToList();
+            var result = CleanupReleases(releases).Take(Math.Clamp(Settings.ResultLimit ?? 1000, 1, 1000)).ToList();
+            _logger.Info("slskd search produced {0} releases.", result.Count);
+            return result;
+        }
+
+        private async Task WithinBudget(Task task, Stopwatch clock)
+        {
+            var remaining = SearchBudget - clock.Elapsed;
+            await task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromTicks(1));
         }
 
         private async Task<T> WithinBudget<T>(Task<T> task, Stopwatch clock)
@@ -238,13 +288,16 @@ namespace NzbDrone.Core.Indexers.Slskd
             }
         }
 
-        private async Task CleanupSearch(string searchId)
+        private async Task CleanupSearch(string searchId, bool stop = true)
         {
             // Separate attempts: a failed stop must not prevent deletion. Cleanup has a small,
             // independent bound and must never turn successful results into an indexer failure.
             try
             {
-                await _proxy.StopSearch(Settings, searchId).WaitAsync(CleanupBudget);
+                if (stop)
+                {
+                    await _proxy.StopSearch(Settings, searchId).WaitAsync(CleanupBudget);
+                }
             }
             catch (Exception)
             {

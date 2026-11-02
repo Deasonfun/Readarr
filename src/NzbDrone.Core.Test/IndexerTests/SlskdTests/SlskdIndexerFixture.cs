@@ -189,6 +189,40 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
             VerifyCleanup();
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task should_flush_buffered_responses_before_final_snapshot_and_delete(bool complete)
+        {
+            var stopped = false;
+            var snapshotRead = false;
+            var readsAfterStop = 0;
+            var deletedAfterSnapshot = false;
+            _settings.MediaType = SlskdMediaType.Ebook;
+            _proxy.Setup(p => p.CreateSearch(_settings, It.IsAny<string>(), It.IsAny<int>()))
+                .ReturnsAsync(new SlskdSearch { Id = "search-one", IsComplete = complete, ResponseCount = 1 });
+            _proxy.Setup(p => p.GetSearch(_settings, "search-one"))
+                .ReturnsAsync(() => new SlskdSearch { Id = "search-one", IsComplete = complete || stopped, ResponseCount = 1 });
+            _proxy.Setup(p => p.GetResponses(_settings, "search-one")).ReturnsAsync(() =>
+            {
+                var ready = stopped && ++readsAfterStop >= 3;
+                snapshotRead |= ready;
+                return ready
+                    ? new List<SlskdResponse> { new SlskdResponse { Username = "peer", Files = new List<SlskdFile> { File("Books\\The Stranger - Albert Camus.epub") } } }
+                    : new List<SlskdResponse>();
+            });
+            _proxy.Setup(p => p.StopSearch(_settings, "search-one"))
+                .Callback(() => stopped = true).Returns(Task.CompletedTask);
+            _proxy.Setup(p => p.DeleteSearch(_settings, "search-one"))
+                .Callback(() => deletedAfterSnapshot = snapshotRead).Returns(Task.CompletedTask);
+
+            var releases = await _subject.Fetch(BookSearch("The Stranger"));
+
+            Assert.That(releases, Has.Count.EqualTo(1));
+            Assert.That(deletedAfterSnapshot, Is.True, "Read buffered responses before deleting the remote search");
+            VerifyCleanup();
+            _status.Verify(s => s.RecordSuccess(42), Times.Once());
+        }
+
         [Test, Timeout(5000)]
         public async Task should_bound_search_even_when_remote_never_completes()
         {

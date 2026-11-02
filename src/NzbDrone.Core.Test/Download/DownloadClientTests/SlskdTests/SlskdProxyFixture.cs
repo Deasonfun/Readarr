@@ -61,7 +61,7 @@ namespace NzbDrone.Core.Test.Download.DownloadClientTests.SlskdTests
             using (var body = JsonDocument.Parse(_requests.Last().ContentData))
             {
                 Assert.That(body.RootElement.GetProperty("searchText").GetString(), Is.EqualTo("an author"));
-                Assert.That(body.RootElement.GetProperty("searchTimeout").GetInt32(), Is.EqualTo(5));
+                Assert.That(body.RootElement.GetProperty("searchTimeout").GetInt32(), Is.EqualTo(5000));
             }
 
             _response = "[{\"username\":\"peer\",\"files\":[{\"filename\":\"books\\\\a.epub\",\"size\":42}],\"hasFreeUploadSlot\":true,\"queueLength\":2,\"uploadSpeed\":300}]";
@@ -72,6 +72,21 @@ namespace NzbDrone.Core.Test.Download.DownloadClientTests.SlskdTests
             Assert.That(_requests.Last().Method, Is.EqualTo(HttpMethod.Put));
             await _subject.DeleteSearch(_settings, "search-id");
             Assert.That(_requests.Last().Method, Is.EqualTo(HttpMethod.Delete));
+        }
+
+        [TestCase(1, 5000)]
+        [TestCase(15, 15000)]
+        [TestCase(30, 30000)]
+        [TestCase(120, 120000)]
+        [TestCase(int.MaxValue, 120000)]
+        public async Task converts_search_seconds_to_bounded_wire_milliseconds(int seconds, int milliseconds)
+        {
+            _response = "{\"id\":\"search-id\",\"isComplete\":false}";
+
+            await _subject.CreateSearch(_settings, "Albert Camus The Stranger", seconds);
+
+            using var body = JsonDocument.Parse(_requests.Single().ContentData);
+            Assert.That(body.RootElement.GetProperty("searchTimeout").GetInt32(), Is.EqualTo(milliseconds));
         }
 
         [Test]
