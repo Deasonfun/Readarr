@@ -231,7 +231,10 @@ namespace NzbDrone.Core.Indexers.Slskd
                     }
                 }
 
-                if (browseFailed)
+                // Individual peers can time out or deny a directory browse while
+                // slskd itself returns usable, verified releases. Do not put the
+                // whole indexer into cooldown and block those successful results.
+                if (browseFailed && releases.Count == 0)
                 {
                     _indexerStatusService.RecordFailure(Definition.Id);
                 }

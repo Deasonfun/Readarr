@@ -156,6 +156,39 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
         }
 
         [Test]
+        public async Task should_not_block_successful_ebooks_when_an_unrelated_peer_browse_fails()
+        {
+            Responses(File(@"Books\Actual Ebook.epub"), File(@"Books\Unavailable Audio Book\01.mp3"));
+            _proxy.Setup(p => p.BrowseDirectory(_settings, "peer", @"Books\Unavailable Audio Book"))
+                .ThrowsAsync(new HttpRequestException("peer unavailable"));
+
+            Assert.That(await _subject.Fetch(BookSearch()), Has.Count.EqualTo(1));
+            _status.Verify(s => s.RecordSuccess(42), Times.Once());
+            _status.Verify(s => s.RecordFailure(42, It.IsAny<TimeSpan>()), Times.Never());
+            VerifyCleanup();
+        }
+
+        [Test]
+        public async Task should_not_block_verified_audiobook_when_another_directory_fails()
+        {
+            _settings.MediaType = SlskdMediaType.Audiobook;
+            var first = File(@"Books\Complete Audio Book\01.mp3");
+            var second = File(@"Books\Complete Audio Book\02.mp3");
+            Responses(first, File(@"Books\Unavailable Audio Book\01.mp3"));
+            _proxy.Setup(p => p.BrowseDirectory(_settings, "peer", @"Books\Complete Audio Book"))
+                .ReturnsAsync(new List<SlskdFile> { first, second });
+            _proxy.Setup(p => p.BrowseDirectory(_settings, "peer", @"Books\Unavailable Audio Book"))
+                .ThrowsAsync(new HttpRequestException("peer unavailable"));
+
+            var releases = await _subject.Fetch(BookSearch());
+            Assert.That(releases, Has.Count.EqualTo(1));
+            Assert.That(releases.Single().Soulseek.Files.Count, Is.EqualTo(2));
+            _status.Verify(s => s.RecordSuccess(42), Times.Once());
+            _status.Verify(s => s.RecordFailure(42, It.IsAny<TimeSpan>()), Times.Never());
+            VerifyCleanup();
+        }
+
+        [Test]
         public async Task should_never_promote_a_chapter_when_directory_browse_fails()
         {
             Responses(File("Books\\Actual Audio Book\\01.mp3"));
