@@ -2,8 +2,8 @@
 function getNewAuthor(author, payload) {
   const {
     rootFolderPath,
-    monitor,
-    monitorNewItems,
+    monitor = 'none',
+    monitorNewItems = 'none',
     qualityProfileId,
     metadataProfileId,
     tags,

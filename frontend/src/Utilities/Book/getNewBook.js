@@ -2,6 +2,7 @@ import getNewAuthor from 'Utilities/Author/getNewAuthor';
 
 function getNewBook(book, payload) {
   const {
+    monitor = 'none',
     searchForNewBook = false
   } = payload;
 
@@ -17,7 +18,7 @@ function getNewBook(book, payload) {
   book.addOptions = {
     searchForNewBook
   };
-  book.monitored = true;
+  book.monitored = monitor !== 'none';
 
   return book;
 }

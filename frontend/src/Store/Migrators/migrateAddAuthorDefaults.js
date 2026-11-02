@@ -9,6 +9,6 @@ export default function migrateAddAuthorDefaults(persistedState) {
   }
 
   if (!monitorOptions.find((option) => option.key === monitor)) {
-    persistedState.addAuthor.defaults.monitor = monitorOptions[0].key;
+    persistedState.addAuthor.defaults.monitor = 'none';
   }
 }

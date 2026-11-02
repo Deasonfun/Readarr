@@ -15,8 +15,8 @@ namespace Readarr.Api.V1.RootFolders
         public string Path { get; set; }
         public int DefaultMetadataProfileId { get; set; }
         public int DefaultQualityProfileId { get; set; }
-        public MonitorTypes DefaultMonitorOption { get; set; }
-        public NewItemMonitorTypes DefaultNewItemMonitorOption { get; set; }
+        public MonitorTypes DefaultMonitorOption { get; set; } = MonitorTypes.None;
+        public NewItemMonitorTypes DefaultNewItemMonitorOption { get; set; } = NewItemMonitorTypes.None;
         public HashSet<int> DefaultTags { get; set; }
         public bool IsCalibreLibrary { get; set; }
         public string Host { get; set; }
