@@ -269,6 +269,8 @@ namespace NzbDrone.Core.Configuration
             set { SetValue("MetadataSource", value); }
         }
 
+        public string HardcoverApiToken => GetValue("HardcoverApiToken", Environment.GetEnvironmentVariable("READARR_HARDCOVER_API_KEY") ?? string.Empty);
+
         public WriteAudioTagsType WriteAudioTags
         {
             get { return GetValueEnum("WriteAudioTags", WriteAudioTagsType.No); }
