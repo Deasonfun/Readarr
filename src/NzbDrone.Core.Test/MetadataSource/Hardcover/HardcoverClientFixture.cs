@@ -19,6 +19,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
     {
         private const string Query = "query GetBook($id: Int!) { book(id: $id) { id title } }";
         private const string TestToken = "test-hardcover-token";
+        private const string ApiKeyEnvironmentVariable = "READARR_HARDCOVER_API_KEY";
 
         private Mock<IHttpClient> _http;
         private Mock<IConfigService> _config;
@@ -26,10 +27,14 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         private string _response;
         private HttpStatusCode _status;
         private HardcoverClient _subject;
+        private string _previousApiKey;
 
         [SetUp]
         public void Setup()
         {
+            _previousApiKey = Environment.GetEnvironmentVariable(ApiKeyEnvironmentVariable);
+            Environment.SetEnvironmentVariable(ApiKeyEnvironmentVariable, null);
+
             _requests = new List<HttpRequest>();
             _response = "{\"data\":{}}";
             _status = HttpStatusCode.OK;
@@ -45,6 +50,12 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             });
 
             _subject = new HardcoverClient(_config.Object, _http.Object, LogManager.GetLogger(nameof(HardcoverClientFixture)));
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Environment.SetEnvironmentVariable(ApiKeyEnvironmentVariable, _previousApiKey);
         }
 
         [Test]
@@ -79,6 +90,16 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
+        public void graphql_errors_with_data_present_still_throw()
+        {
+            _response = "{\"data\":{\"id\":42},\"errors\":[{\"message\":\"Partial failure\"}]}";
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.Message, Does.Contain("Partial failure"));
+        }
+
+        [Test]
         public async Task rate_limited_response_retries_three_times_then_throws()
         {
             _status = (HttpStatusCode)429;
@@ -101,7 +122,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void missing_token_throws_without_making_any_http_calls()
         {
-            Environment.SetEnvironmentVariable("READARR_HARDCOVER_API_KEY", null);
+            Environment.SetEnvironmentVariable(ApiKeyEnvironmentVariable, null);
             _config.Setup(c => c.HardcoverApiToken).Returns(string.Empty);
 
             var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
@@ -110,6 +131,28 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(exception.Message, Does.Contain("READARR_HARDCOVER_API_KEY"));
             _http.Verify(h => h.ExecuteAsync(It.IsAny<HttpRequest>()), Times.Never());
             Assert.That(_requests, Is.Empty);
+        }
+
+        [Test]
+        public async Task environment_token_fallback_produces_bearer_request()
+        {
+            _config.Setup(c => c.HardcoverApiToken).Returns(string.Empty);
+            Environment.SetEnvironmentVariable(ApiKeyEnvironmentVariable, "env-fallback-token");
+
+            await _subject.ExecuteAsync<GraphQlData>(Query, null);
+
+            var request = _requests.Single();
+            Assert.That(request.Headers.GetValues("Authorization"), Is.EqualTo(new[] { "Bearer env-fallback-token" }));
+        }
+
+        [Test]
+        public void malformed_success_body_throws_hardcover_exception()
+        {
+            _response = "<html><body>WAF interstitial</body></html>";
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.Message, Does.Contain("malformed"));
         }
 
         private class GraphQlData

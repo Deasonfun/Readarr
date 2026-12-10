@@ -126,7 +126,21 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         private static T ParseData<T>(HttpResponse response)
             where T : class
         {
-            var envelope = JsonSerializer.Deserialize<GraphQlEnvelope<T>>(response.Content, JsonOptions);
+            GraphQlEnvelope<T> envelope;
+
+            try
+            {
+                envelope = JsonSerializer.Deserialize<GraphQlEnvelope<T>>(response.Content, JsonOptions);
+            }
+            catch (JsonException)
+            {
+                // Fixed message only: deserialization errors can echo fragments of the response content.
+                throw new HardcoverException("Hardcover returned a malformed GraphQL response");
+            }
+            catch (ArgumentNullException)
+            {
+                throw new HardcoverException("Hardcover returned an empty GraphQL response");
+            }
 
             if (envelope != null && envelope.Errors != null && envelope.Errors.Count > 0)
             {
