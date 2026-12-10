@@ -164,7 +164,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             Assert.That(exception.Message, Does.Contain("no data"));
             Assert.That(exception.Message, Does.Not.Contain(TestToken));
-            Assert.That(exception.Message, Does.Not.Contain(_response));
+            Assert.That(exception.Message, Is.EqualTo("Hardcover returned a GraphQL response with no data"));
+            Assert.That(exception.StatusCode, Is.Null);
         }
 
         [Test]
@@ -183,16 +184,30 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void transport_failure_preserves_inner_exception_and_redacts_message()
         {
-            var transportFailure = new WebException("socket refused for " + TestToken, WebExceptionStatus.ConnectFailure);
+            var transportFailure = new WebException("connection timed out for " + TestToken, WebExceptionStatus.Timeout);
             _http.Setup(h => h.ExecuteAsync(It.IsAny<HttpRequest>())).ThrowsAsync(transportFailure);
 
             var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
 
             Assert.That(exception.InnerException, Is.SameAs(transportFailure));
             Assert.That(exception.Message, Does.Contain(nameof(WebException)));
-            Assert.That(exception.Message, Does.Contain(WebExceptionStatus.ConnectFailure.ToString()));
+            Assert.That(exception.Message, Does.Contain(WebExceptionStatus.Timeout.ToString()));
             Assert.That(exception.Message, Does.Not.Contain(TestToken));
             Assert.That(exception.Message, Does.Not.Contain(transportFailure.Message));
+        }
+
+        [Test]
+        public void http_request_exception_message_ends_at_type_name_without_status_suffix()
+        {
+            var transportFailure = new HttpRequestException("connection reset for " + TestToken);
+            _http.Setup(h => h.ExecuteAsync(It.IsAny<HttpRequest>())).ThrowsAsync(transportFailure);
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.InnerException, Is.SameAs(transportFailure));
+            Assert.That(exception.Message, Is.EqualTo("Hardcover request failed; verify connectivity and API token configuration (HttpRequestException)"));
+            Assert.That(exception.Message, Does.Not.Contain(TestToken));
+            Assert.That(exception.Message, Does.Not.Contain("status"));
         }
 
         private class GraphQlData
