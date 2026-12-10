@@ -20,8 +20,12 @@ namespace NzbDrone.Core.Download.Clients.Slskd
         private readonly ISlskdProxy _proxy;
         private readonly ISlskdJobStore _jobs;
 
-        public Slskd(ISlskdProxy proxy, ISlskdJobStore jobs, IConfigService configService, IDiskProvider diskProvider,
-            IRemotePathMappingService remotePathMappingService, Logger logger)
+        public Slskd(ISlskdProxy proxy,
+                     ISlskdJobStore jobs,
+                     IConfigService configService,
+                     IDiskProvider diskProvider,
+                     IRemotePathMappingService remotePathMappingService,
+                     Logger logger)
             : base(configService, diskProvider, remotePathMappingService, logger)
         {
             _proxy = proxy;
@@ -397,6 +401,7 @@ namespace NzbDrone.Core.Download.Clients.Slskd
                 }
 
                 _jobs.Delete(job.Id);
+
                 // Intentionally never delete data: a remote/mapped directory can contain symlinks or
                 // user-added files. Scoped transfer removal is the only destructive API used here.
             }

@@ -79,6 +79,7 @@ namespace NzbDrone.Core.Soulseek
         private static T Read<T>(HttpResponse response) => JsonSerializer.Deserialize<T>(response.Content, JsonOptions) ?? throw new InvalidOperationException("slskd returned an empty response");
 
         public async Task TestConnection(ISlskdSettings settings) => await Send(settings, "session", HttpMethod.Get);
+
         // Settings/callers use seconds. slskd passes this wire value to Soulseek.NET
         // as milliseconds; small second-valued integers end searches before peers reply.
         public async Task<SlskdSearch> CreateSearch(ISlskdSettings settings, string query, int timeoutSeconds) =>
@@ -92,6 +93,7 @@ namespace NzbDrone.Core.Soulseek
         {
             var response = await Send(settings, "users/" + Segment(username) + "/directory", HttpMethod.Post, new { directory });
             var directories = Read<List<DirectoryResponse>>(response);
+
             // Directory replies contain leaf names, unlike search replies. Only return the requested directory.
             return directories.Where(d => string.Equals(d.Name?.Replace('/', '\\').TrimEnd('\\'), directory.Replace('/', '\\').TrimEnd('\\'), StringComparison.Ordinal))
                 .SelectMany(d => d.Files ?? new List<SlskdFile>()).Select(f => new SlskdFile

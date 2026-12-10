@@ -89,6 +89,7 @@ namespace NzbDrone.Core.Indexers.Slskd
             }
 
             var listed = directoryFiles.ToList();
+
             // An invalid, empty, or cross-directory manifest is not evidence of a complete folder.
             if (listed.Count == 0 || listed.Any(f => f == null || f.Size <= 0 || !TryPath(f.Filename, out var parent, out _) || parent != normalizedDirectory) ||
                 listed.GroupBy(f => f.Filename, StringComparer.Ordinal).Any(g => g.Select(f => f.Size).Distinct().Count() != 1))
@@ -172,6 +173,7 @@ namespace NzbDrone.Core.Indexers.Slskd
                 Size = size,
                 Container = extension,
                 Codec = AudioExtensions.Contains(extension) ? extension : null,
+
                 // Soulseek exposes no publication/age metadata. This is discovery time, not book age.
                 PublishDate = discovered,
                 Soulseek = new SoulseekRelease { BaseUrl = baseUrl, Username = username, Files = manifest }

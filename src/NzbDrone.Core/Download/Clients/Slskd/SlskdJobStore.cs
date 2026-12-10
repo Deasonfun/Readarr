@@ -18,6 +18,7 @@ namespace NzbDrone.Core.Download.Clients.Slskd
         public string CompletedDownloadRoot { get; set; }
         public List<SlskdFile> Files { get; set; } = new List<SlskdFile>();
         public List<SlskdTransfer> Transfers { get; set; } = new List<SlskdTransfer>();
+
         // Prepared is written durably before POST. It deliberately never becomes successful just from polling.
         public string Phase { get; set; } = "Prepared";
         public bool EnqueueUncertain { get; set; } = true;

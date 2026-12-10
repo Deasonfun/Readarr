@@ -256,7 +256,8 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
             _status.Verify(s => s.RecordSuccess(42), Times.Once());
         }
 
-        [Test, Timeout(5000)]
+        [Test]
+        [Timeout(5000)]
         public async Task should_bound_search_even_when_remote_never_completes()
         {
             _proxy.Setup(p => p.CreateSearch(_settings, It.IsAny<string>(), It.IsAny<int>())).ReturnsAsync(new SlskdSearch { Id = "search-one", IsComplete = false });
@@ -268,7 +269,8 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
             VerifyCleanup();
         }
 
-        [Test, Timeout(5000)]
+        [Test]
+        [Timeout(5000)]
         public async Task should_bound_hung_proxy_call_and_still_clean_up()
         {
             _proxy.Setup(p => p.GetResponses(_settings, "search-one")).Returns(new TaskCompletionSource<List<SlskdResponse>>().Task);
@@ -279,7 +281,8 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
             _status.Verify(s => s.RecordFailure(42, It.IsAny<TimeSpan>()), Times.Once());
         }
 
-        [Test, Timeout(5000)]
+        [Test]
+        [Timeout(5000)]
         public async Task should_bound_hung_directory_browse_and_never_return_chapter_hit()
         {
             Responses(File("Books\\Actual Book\\01.mp3"));
@@ -288,7 +291,8 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
             VerifyCleanup();
         }
 
-        [Test, Timeout(5000)]
+        [Test]
+        [Timeout(5000)]
         public async Task should_clean_up_late_search_creation_after_local_timeout()
         {
             var create = new TaskCompletionSource<SlskdSearch>();
@@ -313,7 +317,8 @@ namespace NzbDrone.Core.Test.IndexerTests.SlskdTests
             _status.Verify(s => s.RecordFailure(42, It.IsAny<TimeSpan>()), Times.Never());
         }
 
-        [Test, Timeout(5000)]
+        [Test]
+        [Timeout(5000)]
         public async Task should_bound_cleanup_calls_independently()
         {
             Responses(File("Actual Book.epub"));

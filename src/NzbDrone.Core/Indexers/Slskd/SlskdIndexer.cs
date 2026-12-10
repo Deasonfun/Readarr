@@ -179,6 +179,7 @@ namespace NzbDrone.Core.Indexers.Slskd
 
                 var limit = Math.Clamp(Settings.ResultLimit ?? 1000, 1, 1000);
                 var browseFailed = false;
+
                 // Files is the public/unlocked collection. LockedFiles is deliberately not part of
                 // our proxy contract and must never be merged into this collection by the proxy.
                 var peers = responses.Where(r => r != null && !string.IsNullOrWhiteSpace(r.Username))
@@ -246,6 +247,7 @@ namespace NzbDrone.Core.Indexers.Slskd
             catch (Exception ex)
             {
                 RecordFailure(ex);
+
                 // Do not log proxy exception messages: a remote endpoint may echo credentials.
                 _logger.Warn("slskd search failed ({0}).", ex.GetType().Name);
             }
@@ -271,6 +273,7 @@ namespace NzbDrone.Core.Indexers.Slskd
         private async Task<T> WithinBudget<T>(Task<T> task, Stopwatch clock)
         {
             var remaining = SearchBudget - clock.Elapsed;
+
             // WaitAsync bounds the caller even if a peer or proxy ignores network timeouts.
             return await task.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.FromTicks(1));
         }
@@ -319,8 +322,8 @@ namespace NzbDrone.Core.Indexers.Slskd
 
         private void RecordFailure(Exception exception)
         {
-            if (exception is HttpRequestException || exception is WebException web &&
-                (web.Status == WebExceptionStatus.ConnectFailure || web.Status == WebExceptionStatus.NameResolutionFailure))
+            if (exception is HttpRequestException || (exception is WebException web &&
+                (web.Status == WebExceptionStatus.ConnectFailure || web.Status == WebExceptionStatus.NameResolutionFailure)))
             {
                 _indexerStatusService.RecordConnectionFailure(Definition.Id);
             }
