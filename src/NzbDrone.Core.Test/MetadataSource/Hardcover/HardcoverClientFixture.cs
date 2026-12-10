@@ -155,6 +155,46 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(exception.Message, Does.Contain("malformed"));
         }
 
+        [Test]
+        public void null_data_in_successful_response_throws_hardcover_exception()
+        {
+            _response = "{\"data\":null}";
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.Message, Does.Contain("no data"));
+            Assert.That(exception.Message, Does.Not.Contain(TestToken));
+            Assert.That(exception.Message, Does.Not.Contain(_response));
+        }
+
+        [Test]
+        public void unauthorized_response_throws_with_status_code_after_single_request()
+        {
+            _status = (HttpStatusCode)401;
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.StatusCode, Is.EqualTo(401));
+            Assert.That(exception.Message, Does.Not.Contain(TestToken));
+            _http.Verify(h => h.ExecuteAsync(It.IsAny<HttpRequest>()), Times.Once());
+            Assert.That(_requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void transport_failure_preserves_inner_exception_and_redacts_message()
+        {
+            var transportFailure = new WebException("socket refused for " + TestToken, WebExceptionStatus.ConnectFailure);
+            _http.Setup(h => h.ExecuteAsync(It.IsAny<HttpRequest>())).ThrowsAsync(transportFailure);
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.InnerException, Is.SameAs(transportFailure));
+            Assert.That(exception.Message, Does.Contain(nameof(WebException)));
+            Assert.That(exception.Message, Does.Contain(WebExceptionStatus.ConnectFailure.ToString()));
+            Assert.That(exception.Message, Does.Not.Contain(TestToken));
+            Assert.That(exception.Message, Does.Not.Contain(transportFailure.Message));
+        }
+
         private class GraphQlData
         {
             public int Id { get; set; }

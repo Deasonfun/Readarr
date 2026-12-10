@@ -1,3 +1,4 @@
+using System;
 using NzbDrone.Common.Exceptions;
 
 namespace NzbDrone.Core.MetadataSource.Hardcover
@@ -15,6 +16,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             : base(message)
         {
             StatusCode = statusCode;
+        }
+
+        public HardcoverException(string message, Exception innerException)
+            : base(message, innerException)
+        {
         }
     }
 }

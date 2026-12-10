@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -116,10 +117,18 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             {
                 throw;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // Never propagate transport exceptions containing request headers or response bodies.
-                throw new HardcoverException("Hardcover request failed; verify connectivity and API token configuration");
+                // The message stays fixed text plus the exception type name and, for WebException, its
+                // status; the caught exception is preserved as InnerException for diagnostics.
+                var cause = ex.GetType().Name;
+                if (ex is WebException webException)
+                {
+                    cause += ", status " + webException.Status;
+                }
+
+                throw new HardcoverException("Hardcover request failed; verify connectivity and API token configuration (" + cause + ")", ex);
             }
         }
 
@@ -148,7 +157,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new HardcoverException("Hardcover returned errors: " + messages);
             }
 
-            return envelope?.Data;
+            var data = envelope?.Data;
+            if (data == null)
+            {
+                // Fixed message only: response content and headers must never reach the exception.
+                throw new HardcoverException("Hardcover returned a GraphQL response with no data");
+            }
+
+            return data;
         }
 
         private static string QueryLabel(string query)
