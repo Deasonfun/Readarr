@@ -21,7 +21,10 @@ services:
       - database
 
   metadata:
-    image: ${METADATA_IMAGE:-blampe/rreading-glasses@sha256:e16bedb8e0e6b1a2b2dd67e80b4380f2c4d2db57a2914fe449132df7e8af6245}
+    image: ${METADATA_IMAGE:-readarr-local:metadata-author-fix}
+    build:
+      context: ./metadata
+      dockerfile: Dockerfile
     restart: unless-stopped
     entrypoint: ["/main", "serve"]
     command: ["--upstream=www.goodreads.com"]

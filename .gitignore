@@ -158,3 +158,8 @@ _temp_*/**/*
 .bundle/
 .env
 .env.bundle
+
+# Python maintenance-script caches and local environments
+__pycache__/
+*.py[cod]
+.venv/

@@ -21,7 +21,7 @@ def main():
         with os.fdopen(fd, "w") as stream:
             stream.write(secrets.token_hex(32) + "\n")
         print("Generated a metadata database password in private .bundle/ storage.")
-    print("Start companions: docker compose up -d --wait")
+    print("Start companions: docker compose up -d --build --wait")
     print("Start the full stack: docker compose --profile app up -d --build --wait")
     print("Never delete .bundle/ while retaining the metadata database volume.")
 

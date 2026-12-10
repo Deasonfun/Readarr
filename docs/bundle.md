@@ -9,7 +9,7 @@ This repository includes an optional Compose bundle for this Readarr fork, a loc
 - Build resources for Node/Yarn and .NET if running the full application image.
 - The source-built Readarr image currently targets Linux amd64. Other hosts require compatible emulation; native ARM packaging is not implemented here.
 
-The companion images are pinned to tested digests in `compose.yaml`. Override `METADATA_IMAGE` and `METADATA_DB_IMAGE` deliberately when upgrading, and rerun the real metadata smoke test. Do not change PostgreSQL major versions against an existing volume without a database migration/backup.
+PostgreSQL is pinned to a tested image digest. The metadata companion is built from a pinned upstream revision with the tested author-catalog fix; its builder, compatibility image, and runtime are pinned in `metadata/Dockerfile`. See [metadata deployment](metadata-deployment.md) for verification, existing-cache backfill, and rollback. Override `METADATA_IMAGE` and `METADATA_DB_IMAGE` deliberately when upgrading, and rerun the real metadata smoke test. Do not change PostgreSQL major versions against an existing volume without a database migration/backup.
 
 ## Option A: keep your existing Readarr (recommended for an existing library)
 
@@ -17,7 +17,7 @@ From the repository root:
 
 ```sh
 python3 scripts/setup-bundle.py
-docker compose up -d --wait
+docker compose up -d --build --wait
 python3 scripts/verify-metadata.py
 ```
 

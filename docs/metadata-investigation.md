@@ -1,5 +1,7 @@
 # Metadata author-catalog investigation
 
+This document records the initial investigation. The tested patch has since been packaged and deployed; see [metadata deployment](metadata-deployment.md) for the current rollout, compatibility correction, and existing-cache backfill.
+
 ## Checkpoint
 
 Readarr source checkpoint: `1bf7d5714` on `feat/slskd-soulseek`.
