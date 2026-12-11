@@ -103,6 +103,25 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   ""contributions"": []
 }";
 
+        // Book 66 has a resolvable author but zero edition rows: discovery must skip it rather
+        // than return a Book with no editions, which the API consumer dereferences via
+        // Editions.Value.Single(x => x.Monitored) unguarded (H-077).
+        private const string SearchBook6677Json = @"{ ""search"": { ""ids"": [66, 77], ""error"": null } }";
+        private const string EditionlessBookHydrateJson = @"{
+  ""books"": [
+    { ""id"": 66, ""title"": ""Editionless Ghost"", ""release_date"": ""1999-01-01"", ""rating"": 2.0, ""ratings_count"": 5, ""default_ebook_edition_id"": null },
+    { ""id"": 77, ""title"": ""Dune"", ""release_date"": ""1965-08-01"", ""rating"": 4.4, ""ratings_count"": 120, ""default_ebook_edition_id"": 2 }
+  ],
+  ""editions"": [
+    { ""id"": 1, ""book_id"": 77, ""title"": ""Dune Paperback"", ""edition_format"": ""Paperback"", ""users_count"": 100 },
+    { ""id"": 2, ""book_id"": 77, ""title"": ""Dune Ebook"", ""edition_format"": ""Ebook"", ""users_count"": 200 }
+  ],
+  ""contributions"": [
+    { ""author_id"": 123, ""contributable_id"": 66, ""contributable_type"": ""Book"", ""contributor_role"": { ""name"": ""Author"" } },
+    { ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true, ""contributor_role"": { ""name"": ""Author"" } }
+  ]
+}";
+
         // Both contributors resolve, so the F4 ranking tests can tell which one was chosen.
         private const string MultiAuthorRowJson = @"{
   ""authors"": [
@@ -343,6 +362,47 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             // SearchController dereferences book.Author.Value unguarded (review F3).
             Assert.That(results, Is.Not.Null);
             Assert.That(results, Is.Empty);
+        }
+
+        [Test]
+        public void should_skip_books_with_no_editions()
+        {
+            _client.AddResponse("HardcoverBookSearch", SearchBook6677Json);
+            _client.AddResponse("HardcoverSearchBookHydrate", EditionlessBookHydrateJson);
+            _client.AddResponse("GetHardcoverAuthors", AuthorRowJson);
+
+            List<Book> results = null;
+            Assert.DoesNotThrow(() => results = _subject.SearchForNewBook("mixed results", null, false));
+
+            // Book 66 has an attributed author but zero edition rows: SearchController's
+            // MapToResource dereferences book.Editions.Value.Single(x => x.Monitored) unguarded,
+            // so one edition-less hit would 500 the whole search response (H-077). It must be
+            // skipped; the valid book must survive with its monitored edition intact.
+            Assert.That(results, Is.Not.Null);
+            Assert.That(results, Has.Count.EqualTo(1));
+            Assert.That(results.Select(x => x.ForeignBookId), Does.Not.Contain("hc:66"));
+            Assert.That(results[0].ForeignBookId, Is.EqualTo("hc:77"));
+            Assert.That(results[0].Editions.Value.Single(x => x.Monitored).ForeignEditionId, Is.EqualTo("hc:2"));
+        }
+
+        [Test]
+        public void should_skip_books_with_no_editions_when_get_all_editions_is_true()
+        {
+            _client.AddResponse("HardcoverBookSearch", SearchBook6677Json);
+            _client.AddResponse("HardcoverSearchBookHydrate", EditionlessBookHydrateJson);
+            _client.AddResponse("GetHardcoverAuthors", AuthorRowJson);
+
+            List<Book> results = null;
+            Assert.DoesNotThrow(() => results = _subject.SearchForNewBook("mixed results", null));
+
+            // Same rule with getAllEditions = true: the edition-less book is dropped there too,
+            // and the valid book keeps all of its editions with exactly one monitored.
+            Assert.That(results, Is.Not.Null);
+            Assert.That(results, Has.Count.EqualTo(1));
+            Assert.That(results.Select(x => x.ForeignBookId), Does.Not.Contain("hc:66"));
+            Assert.That(results[0].ForeignBookId, Is.EqualTo("hc:77"));
+            Assert.That(results[0].Editions.Value, Has.Count.EqualTo(2));
+            Assert.That(results[0].Editions.Value.Single(x => x.Monitored).ForeignEditionId, Is.EqualTo("hc:2"));
         }
 
         [Test]

@@ -275,7 +275,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // attributes each book its primary contributor. Books with no resolvable author are
         // skipped: the API consumer (SearchController) dereferences book.Author.Value and
         // book.Editions.Value.Single(x => x.Monitored) unguarded, so a discovery Book without an
-        // author would 500 the whole search response (review F3).
+        // author would 500 the whole search response (review F3). Books with zero edition rows
+        // are skipped for the same reason (H-077).
         //
         // The contributions root is filtered through the `book` relationship and keyed by
         // contributable_id: the schema's contributions table has no book_id column — the book side
@@ -343,6 +344,17 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     // names no default ebook edition, instead of returning zero editions (review F5).
                     var monitoredId = ResolveMonitoredEditionId(row, bookEditions);
                     bookEditions = bookEditions.Where(x => x.Id == monitoredId).ToList();
+                }
+
+                // A book with zero edition rows is skipped, not returned: SearchController's
+                // MapToResource dereferences book.Editions.Value.Single(x => x.Monitored)
+                // unguarded, so one edition-less hit would 500 the whole search response (H-077).
+                // The check sits after the narrowing above so both getAllEditions modes are
+                // covered by construction; the narrowing can never empty a non-empty list.
+                if (!bookEditions.Any())
+                {
+                    _logger.Debug("Hardcover book {0}: no editions in discovery results; skipping because consumers dereference Editions unguarded", row.Id);
+                    continue;
                 }
 
                 var book = MapBook(row, bookEditions);
