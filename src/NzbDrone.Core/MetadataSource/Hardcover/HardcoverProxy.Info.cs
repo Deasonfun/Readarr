@@ -215,6 +215,18 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new BookNotFoundException(id);
             }
 
+            // Review-003 (medium): every consumer dereferences Editions.Value.Single(x => x.Monitored),
+            // so a book whose editions root returns no rows cannot be represented safely. Fail the
+            // same way the discovery path does (H-077) instead of persisting an edition-less book
+            // that later throws "Sequence contains no elements" during cover refresh.
+            // Review-001 (info): checked here, before the contributor round-trip -- editions arrive
+            // in this same detail response, so an edition-less book costs no second query.
+            if (detail?.Editions == null || !detail.Editions.Any())
+            {
+                _logger.Debug("Hardcover book {0} returned no editions; cannot represent it safely", id);
+                throw new BookNotFoundException(id);
+            }
+
             WarnIfTruncated($"book {id}", "editions", detail?.Editions?.Count ?? 0, EditionsRowLimit);
             WarnIfTruncated($"book {id}", "book_series", detail?.BookSeries?.Count ?? 0, BookSeriesRowLimit);
 
@@ -273,15 +285,6 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             }
 
             var book = MapBook(bookRow, detail?.Editions);
-
-            // Review-003 (medium): every consumer dereferences Editions.Value.Single(x => x.Monitored),
-            // so a book whose editions root returns no rows cannot be represented safely. Fail the
-            // same way the discovery path does (H-077) instead of persisting an edition-less book
-            // that later throws "Sequence contains no elements" during cover refresh.
-            if (!book.Editions.Value.Any())
-            {
-                throw new BookNotFoundException(id);
-            }
 
             MapSeriesLinks(detail?.BookSeries ?? new List<HardcoverBookSeriesResource>(), new Dictionary<int, Book> { { bookId, book } }, resolvedPrimaryAuthorId);
 
@@ -666,6 +669,13 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     // Review-003 (low): SeriesPosition stayed 0 for every link, so series ordering
                     // fell back to insertion order. Readarr sorts on this int; round the fractional
                     // upstream position the same way the reference implementation does.
+                    // Review-001 (low): SeriesPosition is a non-nullable int, so rounding has two
+                    // known consequences -- fractional positions tie after rounding (2.1 and 2.4
+                    // both become 2; ties break by insertion order), and a null upstream position
+                    // becomes 0, which OrderBy(SeriesPosition).First() sorts ahead of real
+                    // positions (FileNameBuilder, EbookTagService, CalibreProxy). A 0 here means
+                    // "rounded or missing", not a reliable first-in-series marker; the exact
+                    // fractional value remains available on the Position string above.
                     SeriesPosition = (int)Math.Round(row.Position ?? 0d, MidpointRounding.AwayFromZero),
                     IsPrimary = row.Series.AuthorId.GetValueOrDefault() <= 0 || row.Series.AuthorId == primaryAuthorId
                 };

@@ -580,15 +580,34 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             // Review-003 (medium): consumers call Editions.Value.Single(x => x.Monitored), which
             // throws "Sequence contains no elements" on a book with no editions during cover
             // refresh. Reject it at the provider boundary, as the discovery path already does.
+            //
+            // Review-001 (medium): the payload carries a resolvable contributor (hc:123 in
+            // AuthorJson) so execution passes the contribution checks and actually reaches the
+            // editions guard. With "contributions": [] the old payload threw earlier at the
+            // no-contributions check and still passed after the guard was deleted. The positive
+            // control below flips only the edition count, proving the throw is caused by the
+            // empty editions root and not by the contributor data.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""description"": ""x"", ""default_ebook_edition_id"": null }],
   ""editions"": [],
   ""book_series"": [],
-  ""contributions"": []
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", AuthorJson);
 
             Assert.Throws<BookNotFoundException>(() => _subject.GetBookInfo("hc:77"));
+
+            // Positive control: identical payload with one edition row returns the tuple.
+            _client.SetTable("book_detail", @"{
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""description"": ""x"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
+  ""book_series"": [],
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
+}");
+
+            var result = _subject.GetBookInfo("hc:77");
+            Assert.That(result.Item1, Is.EqualTo("hc:123"));
+            Assert.That(result.Item2.Editions.Value, Has.Count.EqualTo(1));
         }
 
         [Test]
