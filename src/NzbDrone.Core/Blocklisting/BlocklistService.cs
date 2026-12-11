@@ -37,6 +37,13 @@ namespace NzbDrone.Core.Blocklisting
 
         public bool Blocklisted(int authorId, ReleaseInfo release)
         {
+            if (release.DownloadProtocol == DownloadProtocol.Soulseek)
+            {
+                return release.Guid.IsNotNullOrWhiteSpace() &&
+                       _blocklistRepository.BlocklistedByTitle(authorId, release.Title)
+                           .Any(b => b.Protocol == DownloadProtocol.Soulseek && b.ReleaseGuid == release.Guid);
+            }
+
             if (release.DownloadProtocol == DownloadProtocol.Torrent)
             {
                 if (release is not TorrentInfo torrentInfo)
@@ -85,6 +92,7 @@ namespace NzbDrone.Core.Blocklisting
                                 Size = remoteEpisode.Release.Size,
                                 Indexer = remoteEpisode.Release.Indexer,
                                 Protocol = remoteEpisode.Release.DownloadProtocol,
+                                ReleaseGuid = remoteEpisode.Release.Guid,
                                 Message = message
                             };
 
@@ -184,6 +192,7 @@ namespace NzbDrone.Core.Blocklisting
                 Size = long.Parse(message.Data.GetValueOrDefault("size", "0")),
                 Indexer = message.Data.GetValueOrDefault("indexer"),
                 Protocol = (DownloadProtocol)Convert.ToInt32(message.Data.GetValueOrDefault("protocol")),
+                ReleaseGuid = message.Data.GetValueOrDefault("guid"),
                 Message = message.Message,
                 TorrentInfoHash = message.Data.GetValueOrDefault("torrentInfoHash")
             };

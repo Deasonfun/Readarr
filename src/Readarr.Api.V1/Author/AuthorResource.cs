@@ -42,7 +42,7 @@ namespace Readarr.Api.V1.Author
 
         //Editing Only
         public bool Monitored { get; set; }
-        public NewItemMonitorTypes MonitorNewItems { get; set; }
+        public NewItemMonitorTypes MonitorNewItems { get; set; } = NewItemMonitorTypes.None;
 
         public string RootFolderPath { get; set; }
         public string Folder { get; set; }

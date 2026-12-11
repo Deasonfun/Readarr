@@ -1,0 +1,84 @@
+name: readarr
+
+services:
+  metadata-db:
+    image: ${METADATA_DB_IMAGE:-postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: readarr_metadata
+      POSTGRES_DB: readarr_metadata
+      POSTGRES_PASSWORD_FILE: /run/secrets/metadata_db_password
+    secrets:
+      - metadata_db_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U readarr_metadata -d readarr_metadata"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - metadata-db:/var/lib/postgresql/data
+    networks:
+      - database
+
+  metadata:
+    image: ${METADATA_IMAGE:-readarr-local:metadata-author-fix}
+    build:
+      context: ./metadata
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    entrypoint: ["/main", "serve"]
+    command: ["--upstream=www.goodreads.com"]
+    depends_on:
+      metadata-db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: metadata-db
+      POSTGRES_USER: readarr_metadata
+      POSTGRES_DATABASE: readarr_metadata
+      POSTGRES_PASSWORD_FILE: /run/secrets/metadata_db_password
+    secrets:
+      - metadata_db_password
+    ports:
+      - "127.0.0.1:${METADATA_PORT:-8788}:8788"
+    mem_limit: 512m
+    networks:
+      - database
+      - services
+
+  readarr:
+    profiles: ["app"]
+    platform: linux/amd64
+    image: readarr-local:slskd-bundle
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      metadata:
+        condition: service_started
+    environment:
+      READARR_METADATA_SOURCE: ${READARR_METADATA_SOURCE:-http://metadata:8788}
+      Readarr__Server__BindAddress: "0.0.0.0"
+    ports:
+      - "127.0.0.1:${READARR_PORT:-8787}:8787"
+    volumes:
+      - readarr-config:/config
+      - books:/books
+      - downloads:/downloads
+    networks:
+      - services
+
+secrets:
+  metadata_db_password:
+    file: ./.bundle/metadata-db-password
+
+volumes:
+  metadata-db:
+  readarr-config:
+  books:
+  downloads:
+
+networks:
+  database:
+    internal: true
+  services: {}

@@ -10,7 +10,7 @@ namespace NzbDrone.Core.Books
             BooksToMonitor = new List<string>();
         }
 
-        public MonitorTypes Monitor { get; set; }
+        public MonitorTypes Monitor { get; set; } = MonitorTypes.None;
         public List<string> BooksToMonitor { get; set; }
         public bool Monitored { get; set; }
     }

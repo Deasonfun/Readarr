@@ -75,11 +75,17 @@ namespace NzbDrone.Core.Download
                 throw new DownloadClientUnavailableException($"{remoteBook.Release.DownloadProtocol} Download client isn't configured yet");
             }
 
+            if (downloadClient.Protocol != remoteBook.Release.DownloadProtocol)
+            {
+                throw new DownloadClientRejectedReleaseException(remoteBook.Release, "The selected download client does not support this release's protocol");
+            }
+
             // Get the seed configuration for this release.
             remoteBook.SeedConfiguration = _seedConfigProvider.GetSeedConfiguration(remoteBook);
 
             // Limit grabs to 2 per second.
-            if (remoteBook.Release.DownloadUrl.IsNotNullOrWhiteSpace() && !remoteBook.Release.DownloadUrl.StartsWith("magnet:"))
+            if (remoteBook.Release.DownloadProtocol != DownloadProtocol.Soulseek &&
+                remoteBook.Release.DownloadUrl.IsNotNullOrWhiteSpace() && !remoteBook.Release.DownloadUrl.StartsWith("magnet:"))
             {
                 var url = new HttpUri(remoteBook.Release.DownloadUrl);
                 await _rateLimitService.WaitAndPulseAsync(url.Host, TimeSpan.FromSeconds(2));

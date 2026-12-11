@@ -153,3 +153,13 @@ _temp_*/**/*
 
 # API doc generation
 .config/
+
+# Local companion credentials and optional environment overrides
+.bundle/
+.env
+.env.bundle
+
+# Python maintenance-script caches and local environments
+__pycache__/
+*.py[cod]
+.venv/

@@ -25,6 +25,7 @@ class AddDownloadClientModalContent extends Component {
       schemaError,
       usenetDownloadClients,
       torrentDownloadClients,
+      soulseekDownloadClients,
       onDownloadClientSelect,
       onModalClose
     } = this.props;
@@ -94,6 +95,23 @@ class AddDownloadClientModalContent extends Component {
                     }
                   </div>
                 </FieldSet>
+
+                <FieldSet legend={translate('Soulseek')}>
+                  <div className={styles.downloadClients}>
+                    {
+                      soulseekDownloadClients.map((downloadClient) => {
+                        return (
+                          <AddDownloadClientItem
+                            key={downloadClient.implementation}
+                            implementation={downloadClient.implementation}
+                            {...downloadClient}
+                            onDownloadClientSelect={onDownloadClientSelect}
+                          />
+                        );
+                      })
+                    }
+                  </div>
+                </FieldSet>
               </div>
           }
         </ModalBody>
@@ -115,6 +133,7 @@ AddDownloadClientModalContent.propTypes = {
   schemaError: PropTypes.object,
   usenetDownloadClients: PropTypes.arrayOf(PropTypes.object).isRequired,
   torrentDownloadClients: PropTypes.arrayOf(PropTypes.object).isRequired,
+  soulseekDownloadClients: PropTypes.arrayOf(PropTypes.object).isRequired,
   onDownloadClientSelect: PropTypes.func.isRequired,
   onModalClose: PropTypes.func.isRequired
 };

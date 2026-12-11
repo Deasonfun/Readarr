@@ -232,11 +232,13 @@ namespace NzbDrone.Core.Test.Download.DownloadApprovedReportsTests
             Mocker.GetMock<IPendingReleaseService>().Verify(v => v.AddMany(It.IsAny<List<Tuple<DownloadDecision, PendingReleaseReason>>>()), Times.Once());
         }
 
-        [Test]
-        public async Task should_add_to_failed_if_already_failed_for_that_protocol()
+        [TestCase(DownloadProtocol.Usenet)]
+        [TestCase(DownloadProtocol.Torrent)]
+        [TestCase(DownloadProtocol.Soulseek)]
+        public async Task should_add_to_failed_if_already_failed_for_that_protocol(DownloadProtocol protocol)
         {
             var books = new List<Book> { GetBook(1) };
-            var remoteBook = GetRemoteBook(books, new QualityModel(Quality.MP3));
+            var remoteBook = GetRemoteBook(books, new QualityModel(Quality.MP3), protocol);
 
             var decisions = new List<DownloadDecision>();
             decisions.Add(new DownloadDecision(remoteBook));

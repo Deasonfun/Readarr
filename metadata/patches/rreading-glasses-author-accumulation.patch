@@ -1,0 +1,151 @@
+diff --git a/internal/controller.go b/internal/controller.go
+index 9bd44b0..2b25a42 100644
+--- a/internal/controller.go
++++ b/internal/controller.go
+@@ -939,13 +939,19 @@ func (c *Controller) denormalizeWorks(ctx context.Context, authorID int64, workI
+ 		return nil
+ 	}
+ 
+-	authorBytes, _, err := c.GetAuthor(ctx, authorID)
+-	if errors.Is(err, statusErr(http.StatusTooManyRequests)) {
+-		authorBytes, _, err = c.GetAuthor(ctx, authorID) // Reload if we got a cold cache.
+-	}
+-	if err != nil {
+-		Log(ctx).Debug("problem loading author for denormalizeWorks", "err", err)
+-		return err
++	// Public reads prefer the pre-refresh snapshot. Writers must instead merge
++	// into the accumulating author, or every batch discards previous batches.
++	authorBytes, _, ok := c.cache.GetWithTTL(ctx, AuthorKey(authorID))
++	var err error
++	if !ok || len(authorBytes) == 0 || slices.Equal(authorBytes, _missing) {
++		authorBytes, _, err = c.GetAuthor(ctx, authorID)
++		if errors.Is(err, statusErr(http.StatusTooManyRequests)) {
++			authorBytes, _, err = c.GetAuthor(ctx, authorID) // Reload if we got a cold cache.
++		}
++		if err != nil {
++			Log(ctx).Debug("problem loading author for denormalizeWorks", "err", err)
++			return err
++		}
+ 	}
+ 
+ 	old := newETagWriter()
+diff --git a/internal/controller_test.go b/internal/controller_test.go
+index 75d09ae..737cae8 100644
+--- a/internal/controller_test.go
++++ b/internal/controller_test.go
+@@ -486,6 +486,115 @@ func TestMergedWorks(t *testing.T) {
+ 	assert.Len(t, author.Works, 1)
+ }
+ 
++func TestDenormalizeWorksAccumulatesBatchesDuringRefresh(t *testing.T) {
++	for _, refreshing := range []bool{false, true} {
++		name := "without_refresh_snapshot"
++		if refreshing {
++			name = "with_refresh_snapshot"
++		}
++		t.Run(name, func(t *testing.T) {
++			ctx := t.Context()
++			cache := newMemoryCache()
++			getter := NewMockgetter(gomock.NewController(t))
++			ctrl, err := NewController(cache, getter, nil, nil)
++			require.NoError(t, err)
++
++			authorID := int64(1000)
++			oldWork := workResource{ForeignID: 10, Title: "Old work", Books: []bookResource{{ForeignID: 100}}}
++			currentWork := workResource{ForeignID: 20, Title: "Current work", Books: []bookResource{{ForeignID: 200}}}
++			firstWork := workResource{ForeignID: 30, Title: "First batch", Books: []bookResource{{ForeignID: 300}}}
++			secondWork := workResource{ForeignID: 40, Title: "Second batch", Books: []bookResource{{ForeignID: 400}}}
++
++			snapshotBytes, err := json.Marshal(AuthorResource{ForeignID: authorID, Works: []workResource{oldWork}})
++			require.NoError(t, err)
++			currentBytes, err := json.Marshal(AuthorResource{ForeignID: authorID, Works: []workResource{oldWork, currentWork}})
++			require.NoError(t, err)
++			cache.Set(ctx, AuthorKey(authorID), currentBytes, time.Hour)
++			if refreshing {
++				// Seed the persisted refresh state explicitly: nopersist, used by
++				// NewController in tests, does not write refreshAuthorKey.
++				cache.Set(ctx, refreshAuthorKey(authorID), snapshotBytes, time.Hour)
++			}
++
++			for _, work := range []workResource{firstWork, secondWork} {
++				workBytes, err := json.Marshal(work)
++				require.NoError(t, err)
++				getter.EXPECT().GetWork(gomock.Any(), work.ForeignID, nil).Return(workBytes, authorID, nil)
++			}
++			// No author fetch or background runner is needed: both states are
++			// cached, and the two denormalization batches run synchronously.
++			readWorkIDs := func(data []byte) []int64 {
++				t.Helper()
++				var author AuthorResource
++				require.NoError(t, json.Unmarshal(data, &author))
++				ids := make([]int64, 0, len(author.Works))
++				for _, work := range author.Works {
++					ids = append(ids, work.ForeignID)
++				}
++				return ids
++			}
++			assertState := func(want []int64) {
++				t.Helper()
++				stored, ok := cache.Get(ctx, AuthorKey(authorID))
++				require.True(t, ok)
++				assert.Equal(t, want, readWorkIDs(stored), "AuthorKey must accumulate current state and every completed batch")
++
++				public, _, err := ctrl.GetAuthor(ctx, authorID)
++				require.NoError(t, err)
++				if refreshing {
++					assert.Equal(t, snapshotBytes, public, "public reads must keep serving the pre-refresh snapshot")
++					snapshot, ok := cache.Get(ctx, refreshAuthorKey(authorID))
++					require.True(t, ok)
++					assert.Equal(t, snapshotBytes, snapshot, "denormalization must not mutate the refresh snapshot")
++				} else {
++					assert.Equal(t, want, readWorkIDs(public))
++				}
++			}
++
++			assertState([]int64{10, 20})
++			require.NoError(t, ctrl.denormalizeWorks(ctx, authorID, firstWork.ForeignID))
++			assertState([]int64{10, 20, 30})
++			require.NoError(t, ctrl.denormalizeWorks(ctx, authorID, secondWork.ForeignID))
++			assertState([]int64{10, 20, 30, 40})
++		})
++	}
++}
++
++func TestGetWorkCacheHitDoesNotRepairAuthorEdge(t *testing.T) {
++	// Observation: reading an already-cached work does not repair a missing
++	// author-work edge. This is not a substitute for fixing batch accumulation.
++	ctx := t.Context()
++	cache := newMemoryCache()
++	getter := NewMockgetter(gomock.NewController(t))
++	ctrl, err := NewController(cache, getter, nil, nil)
++	require.NoError(t, err)
++
++	authorID := int64(1000)
++	work := workResource{
++		ForeignID: 20,
++		Books:     []bookResource{{ForeignID: 200}},
++		Authors:   []AuthorResource{{ForeignID: authorID}},
++	}
++	workBytes, err := json.Marshal(work)
++	require.NoError(t, err)
++	authorBytes, err := json.Marshal(AuthorResource{ForeignID: authorID, Works: []workResource{}})
++	require.NoError(t, err)
++	cache.Set(ctx, WorkKey(work.ForeignID), workBytes, time.Hour)
++	cache.Set(ctx, AuthorKey(authorID), authorBytes, time.Hour)
++
++	// Buffer the otherwise-unbuffered queue so a synchronous repair would be
++	// observable without starting background workers.
++	ctrl.denormC = make(chan edge, 1)
++	// No getter expectations: the lookup must be satisfied by the work cache.
++	got, _, err := ctrl.GetWork(ctx, work.ForeignID)
++	require.NoError(t, err)
++	assert.Equal(t, workBytes, got)
++	stored, ok := cache.Get(ctx, AuthorKey(authorID))
++	require.True(t, ok)
++	assert.Equal(t, authorBytes, stored)
++	assert.Empty(t, ctrl.denormC, "a cache hit does not enqueue an author-edge repair")
++}
++
+ func TestFuzz(t *testing.T) {
+ 	fuzzed := fuzz(_authorTTL, 2)
+ 	assert.Less(t, fuzzed, _authorTTL*2)

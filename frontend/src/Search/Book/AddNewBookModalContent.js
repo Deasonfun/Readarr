@@ -23,7 +23,7 @@ class AddNewBookModalContent extends Component {
     super(props, context);
 
     this.state = {
-      searchForNewBook: false
+      searchForNewBook: true
     };
   }
 

@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using NzbDrone.Core.Download.Pending;
 using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Languages;
+using NzbDrone.Core.Soulseek;
 
 namespace NzbDrone.Core.Parser.Model
 {
@@ -27,6 +28,7 @@ namespace NzbDrone.Core.Parser.Model
         public string Book { get; set; }
         public int IndexerPriority { get; set; }
         public DownloadProtocol DownloadProtocol { get; set; }
+        public SoulseekRelease Soulseek { get; set; }
         public DateTime PublishDate { get; set; }
 
         public string Origin { get; set; }

@@ -1,3 +1,10 @@
+.soulseek {
+  composes: label from '~Components/Label.css';
+
+  border-color: var(--soulseekColor);
+  background-color: var(--soulseekColor);
+}
+
 .torrent {
   composes: label from '~Components/Label.css';
 

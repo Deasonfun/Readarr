@@ -43,6 +43,7 @@ module.exports = {
 
   torrentColor: '#00853d',
   usenetColor: '#17b1d9',
+  soulseekColor: purple,
 
   // Labels
   inverseLabelColor: '#ddd',

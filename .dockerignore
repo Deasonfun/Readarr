@@ -1,0 +1,36 @@
+# Host build outputs must never enter the source build.
+.git
+**/.git
+_output
+_temp
+_tests
+_artifacts
+linux-x64
+node_modules
+**/node_modules
+**/bin
+**/obj
+TestResults
+**/TestResults
+.bundle
+**/.bundle
+.vscode
+.devcontainer
+# Local configuration, credentials and persistent service data.
+.env
+.env.*
+**/.env
+**/.env.*
+**/*secret*
+**/*.pfx
+**/*.p12
+**/*.key
+**/config.xml
+**/*.db
+**/*.db-*
+config
+data
+books
+downloads
+*.log
+**/*.log

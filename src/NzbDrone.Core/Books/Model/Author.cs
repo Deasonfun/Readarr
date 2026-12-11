@@ -20,7 +20,7 @@ namespace NzbDrone.Core.Books
         public int AuthorMetadataId { get; set; }
         public string CleanName { get; set; }
         public bool Monitored { get; set; }
-        public NewItemMonitorTypes MonitorNewItems { get; set; }
+        public NewItemMonitorTypes MonitorNewItems { get; set; } = NewItemMonitorTypes.None;
         public DateTime? LastInfoSync { get; set; }
         public string Path { get; set; }
         public string RootFolderPath { get; set; }
