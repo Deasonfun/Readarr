@@ -33,6 +33,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // waiters re-evaluate bucket state between slices.
         private static readonly TimeSpan MaxWaitSlice = TimeSpan.FromMilliseconds(250);
 
+        // Fallback cooldown when a 429 carries no usable Retry-After/RateLimit hint. One full
+        // upstream window, not one refill interval: the free tier allows 60 requests/minute,
+        // so a shorter cooldown lets every retry land inside the same exhausted window and the
+        // book fails anyway.
+        private static readonly TimeSpan HeaderlessCooldownFloor = TimeSpan.FromMinutes(1);
+
         private readonly object _sync = new object();
         private readonly IConfigService _configService;
         private readonly IHardcoverClock _clock;
@@ -121,9 +127,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             var effectiveWindow = window ?? TimeSpan.Zero;
             if (effectiveWindow <= TimeSpan.Zero)
             {
-                // No usable hint from the server: pace at our own refill rate rather than
-                // retrying blind.
-                effectiveWindow = RefillInterval;
+                // No usable hint from the server: wait out a full upstream window rather than
+                // retrying inside the same exhausted 60-second budget.
+                effectiveWindow = HeaderlessCooldownFloor;
             }
 
             lock (_sync)

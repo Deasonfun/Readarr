@@ -151,6 +151,38 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
+        public void enter_cooldown_without_a_usable_hint_floors_at_one_full_upstream_window()
+        {
+            // A headerless 429 must not retry inside the same 60-second upstream budget: the
+            // old one-refill-interval (1.2 s) fallback let all three attempts burn the window.
+            var limiter = CreateLimiter();
+
+            var horizon = limiter.EnterCooldown(null);
+            Assert.That(horizon - _clock.UtcNow, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(60)), "a null hint must cooldown for a full upstream window");
+
+            var acquisition = Task.Run(() => limiter.Acquire());
+            Assert.That(acquisition.Wait(BlockedProbe), Is.False);
+
+            _clock.Advance(TimeSpan.FromSeconds(59));
+            Assert.That(acquisition.Wait(BlockedProbe), Is.False, "the fallback cooldown must hold for the whole 60s window");
+
+            _clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.That(acquisition.Wait(CompletedProbe), Is.True, "the caller must proceed once the full window has elapsed");
+        }
+
+        [Test]
+        public void enter_cooldown_honours_a_usable_hint_below_the_floor()
+        {
+            // The 60 s floor applies only to unusable hints; a server-supplied short Retry-After
+            // is still honoured literally.
+            var limiter = CreateLimiter();
+
+            var horizon = limiter.EnterCooldown(TimeSpan.FromSeconds(5));
+
+            Assert.That(horizon, Is.EqualTo(Epoch.AddSeconds(5)));
+        }
+
+        [Test]
         public void cooldown_gates_already_queued_callers()
         {
             var limiter = CreateLimiter();

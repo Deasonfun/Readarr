@@ -87,9 +87,10 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             {
                 return HardcoverRateLimitParser.ParseCooldownWindow(headers, _rateLimiter.UtcNow);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Fixed text only: headers can carry account identifiers.
+                // Fixed text only: headers can carry account identifiers. Cancellation is not a
+                // parse failure: it must surface instead of quietly downgrading to the default.
                 _logger.Debug("Hardcover rate-limit hint could not be parsed ({0}); using the default cooldown", ex.GetType().Name);
                 return null;
             }
