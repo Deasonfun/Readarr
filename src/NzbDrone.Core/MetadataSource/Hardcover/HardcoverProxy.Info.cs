@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
@@ -15,51 +17,15 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
     {
         private const string IdPrefix = "hc:";
 
-        private const string AuthorQuery = @"
-            query GetHardcoverAuthor($id: Int!) {
-              authors(where: {id: {_eq: $id}}, limit: 1) {
-                id
-                name
-                name_personal
-                bio
-                slug
-                image { url width height }
-                books_count
-                born_date
-                death_date
-                born_year
-                death_year
-                canonical_id
-                alias_id
-                object_type
-                title
-              }
-            }";
+        // Author row cache lifetime, mirroring BookInfoProxy's short-lived author cache, so
+        // repeated contributor lookups inside one refresh cycle do not re-fetch author rows.
+        private const int AuthorCacheMinutes = 10;
 
-        private const string AuthorsQuery = @"
-            query GetHardcoverAuthors($ids: [Int!]!) {
-              authors(where: {id: {_in: $ids}}, limit: 100) {
-                id
-                name
-                name_personal
-                bio
-                slug
-                image { url width height }
-                books_count
-                born_date
-                death_date
-                born_year
-                death_year
-                canonical_id
-                alias_id
-                object_type
-                title
-              }
-            }";
-
-        private const string BookQuery = @"
-            query GetHardcoverBook($id: Int!) {
-              books(where: {id: {_eq: $id}}, limit: 1) {
+        // Selection sets shared by the single-book and batched author queries below. The book
+        // and edition selections keep the pinned schema fields the ticket lists (the Readarr
+        // Book model has no matching members for several of them yet); the author selection is
+        // trimmed to the fields MapAuthorMetadata actually maps.
+        private const string BookFields = @"
                 id
                 title
                 subtitle
@@ -78,13 +44,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 default_ebook_edition_id
                 default_audio_edition_id
                 default_cover_edition_id
-                editions_count
-              }
-            }";
+                editions_count";
 
-        private const string EditionsQuery = @"
-            query GetHardcoverEditions($bookId: Int!) {
-              editions(where: {book_id: {_eq: $bookId}}) {
+        private const string EditionFields = @"
                 id
                 book_id
                 title
@@ -103,13 +65,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 reading_format_id
                 canonical_id
                 object_type
-                users_count
-              }
-            }";
+                users_count";
 
-        private const string BookSeriesQuery = @"
-            query GetHardcoverBookSeries($bookId: Int!) {
-              book_series(where: {book_id: {_eq: $bookId}}) {
+        private const string BookSeriesFields = @"
                 book_id
                 series_id
                 position
@@ -119,22 +77,70 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                   description
                   books_count
                   is_completed
-                }
+                  author_id
+                }";
+
+        private const string ContributionFields = @"
+                author_id
+                book_id
+                contributable_type";
+
+        private const string AuthorFields = @"
+                id
+                name
+                name_personal
+                bio
+                image { url }
+                born_date
+                death_date";
+
+        private const string AuthorQuery = @"
+            query GetHardcoverAuthor($id: Int!) {
+              authors(where: {id: {_eq: $id}}, limit: 1) {" + AuthorFields + @"
               }
             }";
 
-        private const string ContributionsQuery = @"
-            query GetHardcoverContributions($bookId: Int!) {
-              contributions(where: {book_id: {_eq: $bookId}}) {
-                author_id
-                book_id
-                contributable_type
-                contributor_role_id
+        private const string AuthorsQuery = @"
+            query GetHardcoverAuthors($ids: [Int!]!) {
+              authors(where: {id: {_in: $ids}}, limit: 100) {" + AuthorFields + @"
+              }
+            }";
+
+        private const string AuthorContributionsQuery = @"
+            query GetHardcoverAuthorContributions($authorId: Int!) {
+              contributions(where: {author_id: {_eq: $authorId}}) {" + ContributionFields + @"
+              }
+            }";
+
+        // One multi-root query per book: book row, editions, series rows and contributions in a
+        // single round trip, instead of four sequential queries per book.
+        private const string BookDetailQuery = @"
+            query GetHardcoverBookDetail($id: Int!) {
+              books(where: {id: {_eq: $id}}, limit: 1) {" + BookFields + @"
+              }
+              editions(where: {book_id: {_eq: $id}}) {" + EditionFields + @"
+              }
+              book_series(where: {book_id: {_eq: $id}}) {" + BookSeriesFields + @"
+              }
+              contributions(where: {book_id: {_eq: $id}}) {" + ContributionFields + @"
+              }
+            }";
+
+        // One multi-root query per author refresh: every book the author contributed to, with
+        // all editions and series rows batched via _in, instead of three queries per book.
+        private const string AuthorBooksQuery = @"
+            query GetHardcoverAuthorBooks($ids: [Int!]!) {
+              books(where: {id: {_in: $ids}}) {" + BookFields + @"
+              }
+              editions(where: {book_id: {_in: $ids}}) {" + EditionFields + @"
+              }
+              book_series(where: {book_id: {_in: $ids}}) {" + BookSeriesFields + @"
               }
             }";
 
         private readonly IHardcoverClient _client;
         private readonly Logger _logger;
+        private readonly ConcurrentDictionary<int, CachedAuthorRow> _authorCache = new ConcurrentDictionary<int, CachedAuthorRow>();
 
         public HardcoverProxy(IHardcoverClient client)
         {
@@ -146,8 +152,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         {
             var authorId = ParseHardcoverAuthorId(readarrId);
 
-            var data = _client.ExecuteAsync<HardcoverAuthorList>(AuthorQuery, new { id = authorId }).GetAwaiter().GetResult();
-            var row = data?.Authors?.FirstOrDefault();
+            var row = GetAuthorRow(authorId, useCache);
 
             if (row == null)
             {
@@ -155,7 +160,17 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new AuthorNotFoundException(readarrId);
             }
 
-            return MapAuthor(row);
+            var metadata = MapAuthorMetadata(row);
+
+            var author = new Author
+            {
+                Metadata = metadata,
+                CleanName = Parser.Parser.CleanAuthorName(metadata.Name)
+            };
+
+            MapAuthorBooks(author, metadata, authorId);
+
+            return author;
         }
 
         public HashSet<string> GetChangedAuthors(DateTime startTime)
@@ -169,8 +184,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         {
             var bookId = ParseHardcoverBookId(id);
 
-            var bookData = _client.ExecuteAsync<HardcoverBookList>(BookQuery, new { id = bookId }).GetAwaiter().GetResult();
-            var bookRow = bookData?.Books?.FirstOrDefault();
+            var detail = _client.ExecuteAsync<HardcoverDetailData>(BookDetailQuery, new { id = bookId }).GetAwaiter().GetResult();
+            var bookRow = detail?.Books?.FirstOrDefault();
 
             if (bookRow == null)
             {
@@ -178,33 +193,39 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new BookNotFoundException(id);
             }
 
-            var editionsData = _client.ExecuteAsync<HardcoverEditionList>(EditionsQuery, new { bookId = bookId }).GetAwaiter().GetResult();
-            var seriesData = _client.ExecuteAsync<HardcoverBookSeriesList>(BookSeriesQuery, new { bookId = bookId }).GetAwaiter().GetResult();
-            var contributionsData = _client.ExecuteAsync<HardcoverContributionList>(ContributionsQuery, new { bookId = bookId }).GetAwaiter().GetResult();
+            var contributions = detail?.Contributions ?? new List<HardcoverContribution>();
+            var authorIds = contributions.Select(x => x.AuthorId).Where(x => x > 0).Distinct().ToList();
 
-            var book = MapBook(bookRow, editionsData?.Editions, seriesData?.BookSeries);
-
-            // Role-agnostic contributor list: every contributing author, deduplicated by id.
-            var authorIds = (contributionsData?.Contributions ?? new List<HardcoverContribution>())
-                .Select(x => x.AuthorId)
-                .Distinct()
-                .Where(x => x > 0)
-                .ToList();
-
-            var authors = new List<AuthorMetadata>();
-            if (authorIds.Any())
+            if (!authorIds.Any())
             {
-                var authorsData = _client.ExecuteAsync<HardcoverAuthorList>(AuthorsQuery, new { ids = authorIds }).GetAwaiter().GetResult();
-                authors = (authorsData?.Authors ?? new List<HardcoverAuthorResource>())
-                    .Select(MapAuthorMetadata)
-                    .ToList();
-            }
-            else
-            {
-                _logger.Debug("Hardcover book {0} has no recorded contributions", id);
+                // Item1 is the primary contributor's foreign author id and Item3 the contributor
+                // metadata; RefreshBookService passes Item1 to GetAuthorInfo and AddBookService
+                // matches Item3 on Item1, so a book with no contributions cannot satisfy the
+                // contract, and both callers handle BookNotFoundException.
+                _logger.Debug("Hardcover book {0} has no recorded contributions; cannot attribute an author", id);
+                throw new BookNotFoundException(id);
             }
 
-            return Tuple.Create($"hc:{bookId}", book, authors);
+            var authorMetadata = GetAuthorRows(authorIds).Select(MapAuthorMetadata).ToList();
+
+            var primaryAuthorId = ResolvePrimaryAuthorId(contributions);
+            var primary = authorMetadata.FirstOrDefault(x => x.ForeignAuthorId == $"hc:{primaryAuthorId}");
+
+            if (primary == null)
+            {
+                _logger.Debug("Hardcover book {0}: primary contributor hc:{1} returned no author row", id, primaryAuthorId);
+                primary = authorMetadata.First();
+            }
+
+            var book = MapBook(bookRow, detail?.Editions);
+            MapSeriesLinks(detail?.BookSeries ?? new List<HardcoverBookSeriesResource>(), new Dictionary<int, Book> { { bookId, book } }, primaryAuthorId);
+
+            // Direct consumers dereference book.AuthorMetadata (ImportListSyncService,
+            // RefreshBookService); reuse the Item3 instance so ForeignAuthorId comparisons hold.
+            book.AuthorMetadata = primary;
+            book.Author = new Author { Metadata = primary, CleanName = Parser.Parser.CleanAuthorName(primary.Name) };
+
+            return Tuple.Create($"hc:{primaryAuthorId}", book, authorMetadata);
         }
 
         private int ParseHardcoverAuthorId(string readarrId)
@@ -231,17 +252,128 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             throw new BookNotFoundException(readarrId);
         }
 
-        private Author MapAuthor(HardcoverAuthorResource row)
+        // Author.Books and Author.Series must always be non-null collections: RefreshAuthorService
+        // reaches MetadataProfileService.FilterBooks, which dereferences input.Series.Value and
+        // input.Books.Value on every author refresh.
+        private void MapAuthorBooks(Author author, AuthorMetadata metadata, int authorId)
         {
-            var metadata = MapAuthorMetadata(row);
+            author.Books = new List<Book>();
+            author.Series = new List<Series>();
 
-            var author = new Author
+            var contributionsData = _client.ExecuteAsync<HardcoverContributionList>(AuthorContributionsQuery, new { authorId = authorId }).GetAwaiter().GetResult();
+            var bookIds = (contributionsData?.Contributions ?? new List<HardcoverContribution>())
+                .Select(x => x.BookId)
+                .Where(x => x > 0)
+                .Distinct()
+                .ToList();
+
+            if (!bookIds.Any())
             {
-                Metadata = metadata,
-                CleanName = Parser.Parser.CleanAuthorName(metadata.Name)
-            };
+                _logger.Debug("Hardcover author {0} has no contributed books", authorId);
+                return;
+            }
 
-            return author;
+            var detail = _client.ExecuteAsync<HardcoverDetailData>(AuthorBooksQuery, new { ids = bookIds }).GetAwaiter().GetResult();
+            var bookRows = detail?.Books ?? new List<HardcoverBookResource>();
+
+            if (!bookRows.Any())
+            {
+                _logger.Debug("Hardcover author {0}: {1} contributed book ids returned no book rows", authorId, bookIds.Count);
+                return;
+            }
+
+            var editionsByBook = (detail?.Editions ?? new List<HardcoverEditionResource>())
+                .GroupBy(x => x.BookId)
+                .ToDictionary(x => x.Key, x => x.ToList());
+
+            var bookDict = new Dictionary<int, Book>();
+            var books = new List<Book>();
+
+            foreach (var bookRow in bookRows)
+            {
+                editionsByBook.TryGetValue(bookRow.Id, out var bookEditions);
+
+                var book = MapBook(bookRow, bookEditions);
+                book.AuthorMetadata = metadata;
+                bookDict.Add(bookRow.Id, book);
+                books.Add(book);
+            }
+
+            author.Books = books;
+            author.Series = MapSeriesLinks(detail?.BookSeries ?? new List<HardcoverBookSeriesResource>(), bookDict, authorId);
+        }
+
+        private HardcoverAuthorResource GetAuthorRow(int authorId, bool useCache)
+        {
+            if (useCache && TryGetCachedAuthor(authorId, out var cached))
+            {
+                return cached;
+            }
+
+            var data = _client.ExecuteAsync<HardcoverAuthorList>(AuthorQuery, new { id = authorId }).GetAwaiter().GetResult();
+            var row = data?.Authors?.FirstOrDefault();
+
+            if (row != null)
+            {
+                CacheAuthorRow(row);
+            }
+
+            return row;
+        }
+
+        private List<HardcoverAuthorResource> GetAuthorRows(List<int> ids)
+        {
+            var rows = new List<HardcoverAuthorResource>();
+            var missing = new List<int>();
+
+            foreach (var id in ids)
+            {
+                if (TryGetCachedAuthor(id, out var cached))
+                {
+                    rows.Add(cached);
+                }
+                else
+                {
+                    missing.Add(id);
+                }
+            }
+
+            if (missing.Any())
+            {
+                var data = _client.ExecuteAsync<HardcoverAuthorList>(AuthorsQuery, new { ids = missing }).GetAwaiter().GetResult();
+                var fetched = data?.Authors ?? new List<HardcoverAuthorResource>();
+
+                foreach (var row in fetched)
+                {
+                    CacheAuthorRow(row);
+                }
+
+                rows.AddRange(fetched);
+            }
+
+            return rows;
+        }
+
+        private bool TryGetCachedAuthor(int authorId, out HardcoverAuthorResource row)
+        {
+            row = null;
+
+            if (!_authorCache.TryGetValue(authorId, out var entry) || entry.ExpiresUtc <= DateTime.UtcNow)
+            {
+                return false;
+            }
+
+            row = entry.Row;
+            return true;
+        }
+
+        private void CacheAuthorRow(HardcoverAuthorResource row)
+        {
+            _authorCache[row.Id] = new CachedAuthorRow
+            {
+                Row = row,
+                ExpiresUtc = DateTime.UtcNow.AddMinutes(AuthorCacheMinutes)
+            };
         }
 
         private AuthorMetadata MapAuthorMetadata(HardcoverAuthorResource row)
@@ -285,7 +417,24 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return metadata;
         }
 
-        private Book MapBook(HardcoverBookResource row, List<HardcoverEditionResource> editions, List<HardcoverBookSeriesResource> bookSeries)
+        // Documented primary-contributor rule for the tuple's Item1 and for SeriesBookLink.IsPrimary:
+        // prefer a contribution explicitly typed "Author" (case-insensitive contributable_type), in
+        // response order; otherwise the first contribution with a positive author id. Item3 stays
+        // role-agnostic and keeps every contributor.
+        private static int ResolvePrimaryAuthorId(List<HardcoverContribution> contributions)
+        {
+            var primary = contributions.FirstOrDefault(x => string.Equals(x.ContributableType, "Author", StringComparison.OrdinalIgnoreCase) && x.AuthorId > 0)
+                ?? contributions.FirstOrDefault(x => x.AuthorId > 0);
+
+            if (primary == null)
+            {
+                return 0;
+            }
+
+            return primary.AuthorId;
+        }
+
+        private Book MapBook(HardcoverBookResource row, List<HardcoverEditionResource> editions)
         {
             // The Book model exposes no Subtitle/Overview/PageCount/Images members, so those
             // upstream fields (and the book-level image) are deliberately left unmapped.
@@ -300,18 +449,22 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 {
                     Votes = row.RatingsCount,
                     Value = (decimal)row.Rating
-                }
+                },
+                SeriesLinks = new List<SeriesBookLink>()
             };
 
             if (editions != null && editions.Any())
             {
-                book.Editions = editions.Select(x => MapEdition(x, row.DefaultEbookEditionId)).ToList();
+                var monitoredId = ResolveMonitoredEditionId(row, editions);
+                book.Editions = editions.Select(x => MapEdition(x, x.Id == monitoredId)).ToList();
             }
             else
             {
                 _logger.Debug("Hardcover book {0} has no editions", row.Id);
                 book.Editions = new List<Edition>();
             }
+
+            Debug.Assert(!book.Editions.Value.Any() || book.Editions.Value.Count(x => x.Monitored) == 1, "one edition monitored");
 
             // If the book is missing a release date, fall back to the earliest real edition release date.
             if (!book.ReleaseDate.HasValue)
@@ -334,35 +487,83 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 }
             }
 
-            var links = new List<SeriesBookLink>();
-
-            if (bookSeries != null)
-            {
-                foreach (var seriesRow in bookSeries.Where(x => x.Series != null))
-                {
-                    var series = MapSeries(seriesRow.Series);
-
-                    var link = new SeriesBookLink
-                    {
-                        Book = book,
-                        Series = series,
-                        Position = seriesRow.Position?.ToString(CultureInfo.InvariantCulture)
-                    };
-
-                    links.Add(link);
-                    series.LinkItems = new List<SeriesBookLink> { link };
-                }
-            }
-
-            book.SeriesLinks = links;
-
             // Parity with BookInfoProxy.MapBook: a Hardcover book row always represents a real book record.
             book.AnyEditionOk = true;
 
             return book;
         }
 
-        private static Edition MapEdition(HardcoverEditionResource row, int? defaultEbookEditionId)
+        // Consumers require exactly one monitored edition (AddBookService, MediaCoverService,
+        // Parser and ImportApprovedBooks all use .Single(x => x.Monitored)), so a missing or
+        // unmatched default_ebook_edition_id falls back to the most popular, then most complete,
+        // then first edition. Never zero while at least one edition exists.
+        private int ResolveMonitoredEditionId(HardcoverBookResource row, List<HardcoverEditionResource> editions)
+        {
+            var defaultId = row.DefaultEbookEditionId;
+            var monitored = defaultId.HasValue ? editions.FirstOrDefault(x => x.Id == defaultId.Value) : null;
+
+            if (monitored == null && defaultId.HasValue)
+            {
+                _logger.Debug("Hardcover book {0}: default ebook edition {1} is not among its {2} editions", row.Id, defaultId.Value, editions.Count);
+            }
+
+            if (monitored == null)
+            {
+                monitored = editions
+                    .OrderByDescending(x => x.UsersCount)
+                    .ThenByDescending(x => x.Pages ?? 0)
+                    .ThenBy(x => x.Id)
+                    .First();
+
+                _logger.Debug("Hardcover book {0}: no usable default ebook edition, monitoring fallback edition hc:{1}", row.Id, monitored.Id);
+            }
+
+            return monitored.Id;
+        }
+
+        // Wires series <-> book links in both directions, mirroring BookInfoProxy.MapSeriesLinks.
+        // IsPrimary compares the series' own author against the book's primary contributor; an
+        // unattributed series (no author_id) is treated as primary so SkipSeriesSecondary profiles
+        // do not silently drop the book.
+        private List<Series> MapSeriesLinks(List<HardcoverBookSeriesResource> bookSeries, Dictionary<int, Book> bookDict, int primaryAuthorId)
+        {
+            var seriesDict = new Dictionary<int, Series>();
+
+            foreach (var row in bookSeries.Where(x => x.Series != null))
+            {
+                if (!bookDict.TryGetValue(row.BookId, out var book))
+                {
+                    continue;
+                }
+
+                if (!seriesDict.TryGetValue(row.SeriesId, out var series))
+                {
+                    series = MapSeries(row.Series);
+                    series.LinkItems = new List<SeriesBookLink>();
+                    seriesDict.Add(row.SeriesId, series);
+
+                    if (row.Series.AuthorId <= 0)
+                    {
+                        _logger.Debug("Hardcover series {0} has no author; its links are treated as primary", series.ForeignSeriesId);
+                    }
+                }
+
+                var link = new SeriesBookLink
+                {
+                    Book = book,
+                    Series = series,
+                    Position = row.Position?.ToString(CultureInfo.InvariantCulture),
+                    IsPrimary = row.Series.AuthorId <= 0 || row.Series.AuthorId == primaryAuthorId
+                };
+
+                series.LinkItems.Value.Add(link);
+                book.SeriesLinks.Value.Add(link);
+            }
+
+            return seriesDict.Values.OrderBy(x => x.ForeignSeriesId).ToList();
+        }
+
+        private static Edition MapEdition(HardcoverEditionResource row, bool isMonitored)
         {
             var edition = new Edition
             {
@@ -376,7 +577,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 PageCount = row.Pages ?? 0,
                 ReleaseDate = row.ReleaseDate,
                 Format = row.EditionFormat.IsNotNullOrWhiteSpace() ? row.EditionFormat : row.PhysicalFormat,
-                Monitored = defaultEbookEditionId.HasValue && row.Id == defaultEbookEditionId.Value
+                Monitored = isMonitored
             };
 
             var imageUrl = row.Image?.Url;
@@ -403,6 +604,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             };
 
             return series;
+        }
+
+        private sealed class CachedAuthorRow
+        {
+            public HardcoverAuthorResource Row { get; set; }
+            public DateTime ExpiresUtc { get; set; }
         }
 
         public class HardcoverImage
@@ -462,16 +669,13 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public int? DefaultEbookEditionId { get; set; }
         }
 
-        public class HardcoverBookList
-        {
-            [JsonPropertyName("books")]
-            public List<HardcoverBookResource> Books { get; set; }
-        }
-
         public class HardcoverEditionResource
         {
             [JsonPropertyName("id")]
             public int Id { get; set; }
+
+            [JsonPropertyName("book_id")]
+            public int BookId { get; set; }
 
             [JsonPropertyName("title")]
             public string Title { get; set; }
@@ -502,6 +706,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             [JsonPropertyName("physical_format")]
             public string PhysicalFormat { get; set; }
+
+            [JsonPropertyName("users_count")]
+            public int UsersCount { get; set; }
         }
 
         public class HardcoverPublisherResource
@@ -514,12 +721,6 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         {
             [JsonPropertyName("code2")]
             public string Code2 { get; set; }
-        }
-
-        public class HardcoverEditionList
-        {
-            [JsonPropertyName("editions")]
-            public List<HardcoverEditionResource> Editions { get; set; }
         }
 
         public class HardcoverBookSeriesResource
@@ -550,22 +751,42 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             [JsonPropertyName("books_count")]
             public int BooksCount { get; set; }
-        }
 
-        public class HardcoverBookSeriesList
-        {
-            [JsonPropertyName("book_series")]
-            public List<HardcoverBookSeriesResource> BookSeries { get; set; }
+            [JsonPropertyName("author_id")]
+            public int AuthorId { get; set; }
         }
 
         public class HardcoverContribution
         {
             [JsonPropertyName("author_id")]
             public int AuthorId { get; set; }
+
+            [JsonPropertyName("book_id")]
+            public int BookId { get; set; }
+
+            [JsonPropertyName("contributable_type")]
+            public string ContributableType { get; set; }
         }
 
         public class HardcoverContributionList
         {
+            [JsonPropertyName("contributions")]
+            public List<HardcoverContribution> Contributions { get; set; }
+        }
+
+        // Response shape of the multi-root BookDetailQuery and AuthorBooksQuery: one data object
+        // carrying the books/editions/book_series (and, for books, contributions) root lists.
+        public class HardcoverDetailData
+        {
+            [JsonPropertyName("books")]
+            public List<HardcoverBookResource> Books { get; set; }
+
+            [JsonPropertyName("editions")]
+            public List<HardcoverEditionResource> Editions { get; set; }
+
+            [JsonPropertyName("book_series")]
+            public List<HardcoverBookSeriesResource> BookSeries { get; set; }
+
             [JsonPropertyName("contributions")]
             public List<HardcoverContribution> Contributions { get; set; }
         }
