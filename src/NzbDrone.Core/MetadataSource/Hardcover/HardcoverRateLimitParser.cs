@@ -20,6 +20,19 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
         private static readonly Regex ResetParameter = new Regex(@"reset\s*=\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        private static readonly Regex MultipleSpaces = new Regex(@"\s+", RegexOptions.Compiled);
+
+        // The three wire formats RFC 7231 allows for an HTTP-date. Matched exactly: a loose
+        // DateTimeOffset.TryParse also accepts things like "1.5" or "Jan 2" (month/day
+        // numerics), which would turn a malformed fractional delta into a multi-hour
+        // cooldown on the process-wide bucket.
+        private static readonly string[] HttpDateFormats =
+        {
+            "ddd, dd MMM yyyy HH:mm:ss 'GMT'",   // RFC 1123, e.g. "Thu, 01 Jan 2026 12:00:30 GMT"
+            "dddd, dd-MMM-yy HH:mm:ss 'GMT'",    // RFC 850,   e.g. "Thursday, 01-Jan-26 12:00:30 GMT"
+            "ddd MMM d HH:mm:ss yyyy"            // asctime,   e.g. "Thu Jan  1 12:00:30 2026"
+        };
+
         internal static TimeSpan? ParseCooldownWindow(HttpHeader headers, DateTime nowUtc)
         {
             if (headers == null)
@@ -58,10 +71,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 return seconds > MaxResetWindow.TotalSeconds ? (TimeSpan?)null : TimeSpan.FromSeconds(seconds);
             }
 
-            // HTTP-date form, e.g. "Wed, 21 Oct 2015 07:28:00 GMT".
-            if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date))
+            // HTTP-date form, e.g. "Wed, 21 Oct 2015 07:28:00 GMT". Only the three formats
+            // RFC 7231 permits are accepted; anything else (a fractional delta such as "1.5",
+            // "Jan 2", ...) is unparseable and falls through to the RateLimit hint.
+            if (TryParseHttpDate(value, out var date))
             {
-                var delta = date.UtcDateTime - nowUtc;
+                var delta = date - nowUtc;
                 if (delta <= TimeSpan.Zero)
                 {
                     return TimeSpan.Zero;
@@ -100,14 +115,57 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     continue;
                 }
 
-                var window = TimeSpan.FromSeconds(resetSeconds);
-                if (window >= TimeSpan.Zero && window <= MaxResetWindow)
+                // Bound before converting: TimeSpan.FromSeconds throws OverflowException for
+                // anything past ~292 million years, and the range check after the conversion
+                // could never reject a value that throws on the way in.
+                if (resetSeconds < 0 || resetSeconds > (long)MaxResetWindow.TotalSeconds)
                 {
-                    return window;
+                    continue;
                 }
+
+                return TimeSpan.FromSeconds(resetSeconds);
             }
 
             return null;
+        }
+
+        private static bool TryParseHttpDate(string value, out DateTime dateUtc)
+        {
+            // Date stamps from a header are always UTC; parse as such and normalise so the
+            // subtraction in the caller cannot mix in the local offset.
+            if (TryParseExactUtc(value, out dateUtc))
+            {
+                return true;
+            }
+
+            // asctime pads the day field ("Thu Jan  1 ..."), so a single space in the format
+            // string does not match the wire form. Collapsing whitespace cannot make a
+            // non-date parse: the formats remain exact.
+            var collapsed = MultipleSpaces.Replace(value, " ");
+            if (collapsed != value && TryParseExactUtc(collapsed, out dateUtc))
+            {
+                return true;
+            }
+
+            dateUtc = default;
+            return false;
+        }
+
+        private static bool TryParseExactUtc(string value, out DateTime dateUtc)
+        {
+            if (DateTime.TryParseExact(
+                    value,
+                    HttpDateFormats,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var parsed))
+            {
+                dateUtc = DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+                return true;
+            }
+
+            dateUtc = default;
+            return false;
         }
 
         private static string GetFirstValue(HttpHeader headers, string name)

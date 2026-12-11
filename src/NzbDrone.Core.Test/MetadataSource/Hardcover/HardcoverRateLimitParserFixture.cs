@@ -132,5 +132,65 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(7)));
         }
+
+        [Test]
+        public void oversized_x_rate_limit_reset_is_rejected_without_throwing()
+        {
+            // 1767240000000 ms is an epoch in milliseconds. Bounding after TimeSpan.FromSeconds
+            // threw System.OverflowException out of the 429 handler, so the request was neither
+            // cooled down nor retried: the value must be rejected before the conversion.
+            Assert.DoesNotThrow(() => HardcoverRateLimitParser.ParseCooldownWindow(Headers(("X-RateLimit-Reset", "1767240000000")), Now));
+
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("X-RateLimit-Reset", "1767240000000")), Now);
+
+            Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public void oversized_rate_limit_reset_parameter_is_rejected_without_throwing()
+        {
+            // long.MaxValue-scale value: long.TryParse succeeds, TimeSpan.FromSeconds overflows.
+            Assert.DoesNotThrow(() => HardcoverRateLimitParser.ParseCooldownWindow(Headers(("RateLimit", "limit=60, remaining=0, reset=999999999999999999")), Now));
+
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("RateLimit", "limit=60, remaining=0, reset=999999999999999999")), Now);
+
+            Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public void rate_limit_reset_exactly_at_the_sanity_window_is_honoured()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("RateLimit", "limit=60, remaining=0, reset=86400")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromHours(24)));
+        }
+
+        [Test]
+        public void fractional_retry_after_is_not_treated_as_an_http_date()
+        {
+            // DateTimeOffset.TryParse read "1.5" as January 5 and "12.5" as December 5, i.e. a
+            // fractional delta-seconds hint became a multi-hour cooldown on the shared bucket.
+            Assert.That(HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "1.5")), Now), Is.Null);
+            Assert.That(HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "12.5")), Now), Is.Null);
+        }
+
+        [Test]
+        public void non_http_date_shapes_are_rejected()
+        {
+            // Accepted by DateTimeOffset.TryParse as month/day numerics; neither form is an
+            // HTTP-date, so both must be unparseable.
+            Assert.That(HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "Jan 2")), Now), Is.Null);
+            Assert.That(HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "2026-01-01T12:00:30Z")), Now), Is.Null);
+        }
+
+        [Test]
+        public void rfc850_and_asctime_dates_parse()
+        {
+            var rfc850 = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "Thursday, 01-Jan-26 12:00:30 GMT")), Now);
+            var asctime = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "Thu Jan  1 12:00:30 2026")), Now);
+
+            Assert.That(rfc850, Is.EqualTo(TimeSpan.FromSeconds(30)));
+            Assert.That(asctime, Is.EqualTo(TimeSpan.FromSeconds(30)));
+        }
     }
 }

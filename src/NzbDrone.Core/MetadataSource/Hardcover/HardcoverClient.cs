@@ -57,7 +57,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     // bucket-wide cooldown, then retry through the limiter (Acquire waits out
                     // the cooldown, so every caller queues). No blind delays. MaxAttempts is
                     // the hard ceiling on retries.
-                    var window = HardcoverRateLimitParser.ParseCooldownWindow(response.Headers, _rateLimiter.UtcNow);
+                    var window = ParseCooldownWindowSafely(response.Headers);
                     var horizon = _rateLimiter.EnterCooldown(window);
 
                     if (attempt >= MaxAttempts)
@@ -75,6 +75,23 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 }
 
                 return ParseData<T>(response);
+            }
+        }
+
+        private TimeSpan? ParseCooldownWindowSafely(HttpHeader headers)
+        {
+            // The parser is bounds-checked, but a 429 must never escape as an unexpected
+            // arithmetic exception: a null window still puts the bucket into its default
+            // cooldown, so every caller waits instead of hammering the API.
+            try
+            {
+                return HardcoverRateLimitParser.ParseCooldownWindow(headers, _rateLimiter.UtcNow);
+            }
+            catch (Exception ex)
+            {
+                // Fixed text only: headers can carry account identifiers.
+                _logger.Debug("Hardcover rate-limit hint could not be parsed ({0}); using the default cooldown", ex.GetType().Name);
+                return null;
             }
         }
 

@@ -33,6 +33,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         private Queue<HttpStatusCode> _statusOverrides;
         private string _retryAfter;
         private string _rateLimitHeader;
+        private string _xRateLimitReset;
         private HardcoverClient _subject;
         private string _previousApiKey;
 
@@ -49,6 +50,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             _statusOverrides = null;
             _retryAfter = null;
             _rateLimitHeader = null;
+            _xRateLimitReset = null;
 
             _config = new Mock<IConfigService>();
             _config.Setup(c => c.HardcoverApiToken).Returns(TestToken);
@@ -79,6 +81,11 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
                 if (_rateLimitHeader != null)
                 {
                     headers["RateLimit"] = _rateLimitHeader;
+                }
+
+                if (_xRateLimitReset != null)
+                {
+                    headers["X-RateLimit-Reset"] = _xRateLimitReset;
                 }
 
                 return Task.FromResult(new HttpResponse(r, headers, _response, status));
@@ -204,6 +211,26 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
             Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(5)), "the retry must honour the RateLimit reset window");
+        }
+
+        [Test]
+        public void rate_limited_with_oversized_reset_hints_cools_down_and_retries_instead_of_throwing()
+        {
+            // Epoch-scale reset hints used to overflow TimeSpan.FromSeconds inside the 429
+            // handler: no cooldown was entered, no retry happened, and a System.OverflowException
+            // escaped ExecuteAsync. The hints must be discarded and the default cooldown used.
+            _statusOverrides = new Queue<HttpStatusCode>(new[] { (HttpStatusCode)429, HttpStatusCode.OK });
+            _xRateLimitReset = "1767240000000";
+            _rateLimitHeader = "limit=60, remaining=0, reset=999999999999999999";
+
+            var task = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            AdvanceClockUntilCompleted(task);
+
+            Assert.That(task.IsCompletedSuccessfully, Is.True, "the 429 must be retried, not thrown at");
+            Assert.That(_requests, Has.Count.EqualTo(2));
+
+            var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
+            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1.2)), "a discarded hint must still engage the default cooldown");
         }
 
         [Test]
