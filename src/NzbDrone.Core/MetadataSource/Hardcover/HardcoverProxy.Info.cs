@@ -273,6 +273,16 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             }
 
             var book = MapBook(bookRow, detail?.Editions);
+
+            // Review-003 (medium): every consumer dereferences Editions.Value.Single(x => x.Monitored),
+            // so a book whose editions root returns no rows cannot be represented safely. Fail the
+            // same way the discovery path does (H-077) instead of persisting an edition-less book
+            // that later throws "Sequence contains no elements" during cover refresh.
+            if (!book.Editions.Value.Any())
+            {
+                throw new BookNotFoundException(id);
+            }
+
             MapSeriesLinks(detail?.BookSeries ?? new List<HardcoverBookSeriesResource>(), new Dictionary<int, Book> { { bookId, book } }, resolvedPrimaryAuthorId);
 
             // Direct consumers dereference book.AuthorMetadata (ImportListSyncService,
@@ -555,7 +565,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             if (editions != null && editions.Any())
             {
                 var monitoredId = ResolveMonitoredEditionId(row, editions);
-                book.Editions = editions.Select(x => MapEdition(x, x.Id == monitoredId)).ToList();
+                book.Editions = editions.Select(x => MapEdition(x, x.Id == monitoredId, row.Description)).ToList();
             }
             else
             {
@@ -652,6 +662,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     Book = book,
                     Series = series,
                     Position = row.Position?.ToString(CultureInfo.InvariantCulture),
+
+                    // Review-003 (low): SeriesPosition stayed 0 for every link, so series ordering
+                    // fell back to insertion order. Readarr sorts on this int; round the fractional
+                    // upstream position the same way the reference implementation does.
+                    SeriesPosition = (int)Math.Round(row.Position ?? 0d, MidpointRounding.AwayFromZero),
                     IsPrimary = row.Series.AuthorId.GetValueOrDefault() <= 0 || row.Series.AuthorId == primaryAuthorId
                 };
 
@@ -662,7 +677,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return seriesDict.Values.OrderBy(x => x.ForeignSeriesId).ToList();
         }
 
-        private static Edition MapEdition(HardcoverEditionResource row, bool isMonitored)
+        private static Edition MapEdition(HardcoverEditionResource row, bool isMonitored, string bookDescription)
         {
             var edition = new Edition
             {
@@ -676,6 +691,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 PageCount = row.Pages ?? 0,
                 ReleaseDate = row.ReleaseDate,
                 Format = row.EditionFormat.IsNotNullOrWhiteSpace() ? row.EditionFormat : row.PhysicalFormat,
+
+                // Review-003 (high): the book description lives on Edition.Overview in Readarr --
+                // Book has no Overview member -- and BookInfoProxy maps books.description onto
+                // every edition. Leaving it unmapped emptied the description in the book detail,
+                // search and calendar surfaces. Missing upstream stays null; never substitute.
+                Overview = bookDescription,
                 Monitored = isMonitored
             };
 
@@ -754,6 +775,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             [JsonPropertyName("title")]
             public string Title { get; set; }
+
+            // Review-003 (high): the field was selected in BookFields but had no model member,
+            // so STJson dropped it silently and every edition shipped with an empty Overview.
+            [JsonPropertyName("description")]
+            public string Description { get; set; }
 
             [JsonPropertyName("release_date")]
             public DateTime? ReleaseDate { get; set; }

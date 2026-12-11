@@ -35,6 +35,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   ""books"": [{
     ""id"": 77,
     ""title"": ""Dune"",
+    ""description"": ""Paul Atreides and the desert planet Arrakis."",
     ""release_date"": ""1965-08-01"",
     ""rating"": 4.4,
     ""ratings_count"": 120,
@@ -200,6 +201,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   ""books"": [{
     ""id"": 77,
     ""title"": ""Dune"",
+    ""description"": ""Paul Atreides and the desert planet Arrakis."",
     ""release_date"": ""1965-08-01"",
     ""rating"": 4.4,
     ""ratings_count"": 120,
@@ -274,6 +276,11 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(paperback.Images, Has.Count.EqualTo(1));
             Assert.That(paperback.Images[0].CoverType, Is.EqualTo(MediaCoverTypes.Cover));
 
+            // Review-003 (high): description was selected but never modelled, so Overview was empty
+            // on every edition and the detail/search surfaces showed no blurb. Readarr keeps the
+            // blurb on Edition, not Book, so it must be copied onto every edition.
+            Assert.That(paperback.Overview, Is.EqualTo("Paul Atreides and the desert planet Arrakis."));
+
             var ebook = book.Editions.Value.Single(x => x.ForeignEditionId == "hc:2");
             Assert.That(ebook.Monitored, Is.True);
 
@@ -281,6 +288,9 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var link = book.SeriesLinks.Value[0];
             Assert.That(link.Position, Is.EqualTo("2.5"));
+
+            // Review-003 (low): SeriesPosition stayed 0, so series ordering fell back to insertion order.
+            Assert.That(link.SeriesPosition, Is.EqualTo(3));
 
             // Regression (review-001 medium): IsPrimary must be set, or SkipSeriesSecondary
             // profiles drop every series book.
@@ -555,11 +565,28 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             // old code threw InvalidOperationException from .First(), which callers do not catch.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
-  ""editions"": [],
+  ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
   ""book_series"": [],
   ""contributions"": [{ ""author_id"": 999, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", @"{ ""authors"": [] }");
+
+            Assert.Throws<BookNotFoundException>(() => _subject.GetBookInfo("hc:77"));
+        }
+
+        [Test]
+        public void get_book_info_throws_when_the_book_has_no_editions()
+        {
+            // Review-003 (medium): consumers call Editions.Value.Single(x => x.Monitored), which
+            // throws "Sequence contains no elements" on a book with no editions during cover
+            // refresh. Reject it at the provider boundary, as the discovery path already does.
+            _client.SetTable("book_detail", @"{
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""description"": ""x"", ""default_ebook_edition_id"": null }],
+  ""editions"": [],
+  ""book_series"": [],
+  ""contributions"": []
+}");
+            _client.SetTable("authors", AuthorJson);
 
             Assert.Throws<BookNotFoundException>(() => _subject.GetBookInfo("hc:77"));
         }
@@ -573,7 +600,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             // contributor; AddBookService would match AuthorMetadata to null.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
-  ""editions"": [],
+  ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
   ""book_series"": [],
   ""contributions"": [
     { ""author_id"": 999, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true },
@@ -596,7 +623,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             // returning canned data.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
-  ""editions"": [],
+  ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
   ""book_series"": [],
   ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
