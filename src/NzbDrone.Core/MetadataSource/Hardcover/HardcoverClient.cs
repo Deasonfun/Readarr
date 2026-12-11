@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -22,16 +23,17 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         private const int RateLimitedStatusCode = 429;
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        private static readonly TimeSpan[] RetryDelays = { TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2) };
 
         private readonly IConfigService _configService;
         private readonly IHttpClient _httpClient;
+        private readonly IHardcoverRateLimiter _rateLimiter;
         private readonly Logger _logger;
 
-        public HardcoverClient(IConfigService configService, IHttpClient httpClient, Logger logger)
+        public HardcoverClient(IConfigService configService, IHttpClient httpClient, IHardcoverRateLimiter rateLimiter, Logger logger)
         {
             _configService = configService;
             _httpClient = httpClient;
+            _rateLimiter = rateLimiter;
             _logger = logger;
         }
 
@@ -51,12 +53,19 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
                 if (status == RateLimitedStatusCode)
                 {
+                    // Honour what the server says: parse Retry-After / RateLimit into a
+                    // bucket-wide cooldown, then retry through the limiter (Acquire waits out
+                    // the cooldown, so every caller queues). No blind delays. MaxAttempts is
+                    // the hard ceiling on retries.
+                    var window = HardcoverRateLimitParser.ParseCooldownWindow(response.Headers, _rateLimiter.UtcNow);
+                    var horizon = _rateLimiter.EnterCooldown(window);
+
                     if (attempt >= MaxAttempts)
                     {
-                        throw new HardcoverException("Hardcover rate limited the request after " + MaxAttempts + " attempts", RateLimitedStatusCode);
+                        throw new HardcoverException("Hardcover rate limited the request after " + MaxAttempts + " attempts; retry horizon " +
+                            horizon.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC", RateLimitedStatusCode);
                     }
 
-                    await Task.Delay(RetryDelays[attempt - 1], cancellationToken);
                     continue;
                 }
 
@@ -109,6 +118,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
         private async Task<HttpResponse> SendAsync(HttpRequest request)
         {
+            // Every outbound GraphQL POST funnels through this single send method, so pacing
+            // here structurally covers all call paths: a page lookup during a burst queues
+            // like anything else. Acquire is deliberately outside the try below so budget
+            // and cancellation exceptions are not re-wrapped as transport failures.
+            _rateLimiter.Acquire();
+
             try
             {
                 return await _httpClient.ExecuteAsync(request);

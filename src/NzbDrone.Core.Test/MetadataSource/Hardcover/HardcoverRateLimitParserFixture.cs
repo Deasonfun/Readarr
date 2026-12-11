@@ -1,0 +1,105 @@
+using System;
+using NUnit.Framework;
+using NzbDrone.Common.Http;
+using NzbDrone.Core.MetadataSource.Hardcover;
+
+namespace NzbDrone.Core.Test.MetadataSource.Hardcover
+{
+    [TestFixture]
+    public class HardcoverRateLimitParserFixture
+    {
+        private static readonly DateTime Now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        private static HttpHeader Headers(params (string Name, string Value)[] values)
+        {
+            var headers = new HttpHeader();
+
+            foreach (var (name, value) in values)
+            {
+                headers[name] = value;
+            }
+
+            return headers;
+        }
+
+        [Test]
+        public void retry_after_delta_seconds_parses()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "12")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(12)));
+        }
+
+        [Test]
+        public void retry_after_http_date_parses()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "Thu, 01 Jan 2026 12:00:30 GMT")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(30)));
+        }
+
+        [Test]
+        public void retry_after_in_the_past_is_zero()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "Thu, 01 Jan 2026 11:59:30 GMT")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.Zero));
+        }
+
+        [Test]
+        public void retry_after_negative_seconds_is_zero()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "-5")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.Zero));
+        }
+
+        [Test]
+        public void rate_limit_reset_parameter_parses()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("RateLimit", "limit=60, remaining=0, reset=7")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(7)));
+        }
+
+        [Test]
+        public void bare_rate_limit_reset_seconds_parse()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("X-RateLimit-Reset", "9")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(9)));
+        }
+
+        [Test]
+        public void epoch_like_reset_values_are_rejected_rather_than_parking_the_client()
+        {
+            // 1767240000 is an epoch timestamp, not a delta; it must not yield a 56-year window.
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("X-RateLimit-Reset", "1767240000")), Now);
+
+            Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public void garbage_headers_return_null()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "soon")), Now);
+
+            Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public void missing_headers_return_null()
+        {
+            Assert.That(HardcoverRateLimitParser.ParseCooldownWindow(new HttpHeader(), Now), Is.Null);
+            Assert.That(HardcoverRateLimitParser.ParseCooldownWindow(null, Now), Is.Null);
+        }
+
+        [Test]
+        public void retry_after_wins_over_rate_limit()
+        {
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "12"), ("RateLimit", "limit=60, remaining=0, reset=3")), Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(12)));
+        }
+    }
+}
