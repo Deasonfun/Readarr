@@ -28,7 +28,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 }";
 
         private const string AuthorContributionsJson = @"{
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }";
 
         private const string AuthorBooksJson = @"{
@@ -237,8 +237,9 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   }],
   ""contributions"": [{
     ""author_id"": 123,
-    ""book_id"": 77,
-    ""contributable_type"": ""Author""
+    ""contributable_id"": 77,
+    ""contributable_type"": ""Book"",
+    ""primary_override"": true
   }]
 }");
             _client.SetTable("authors", AuthorJson);
@@ -312,8 +313,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune Ebook"", ""users_count"": 10 }],
   ""book_series"": [],
   ""contributions"": [
-    { ""author_id"": 456, ""book_id"": 77, ""contributable_type"": ""Illustrator"" },
-    { ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }
+    { ""author_id"": 456, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": false },
+    { ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }
   ]
 }");
             _client.SetTable("authors", @"{
@@ -325,8 +326,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var result = _subject.GetBookInfo("hc:77");
 
-            // Documented primary-contributor rule: an explicitly author-typed contribution wins
-            // over response order.
+            // Documented primary-contributor rule: primary_override wins over response order
+            // (the override row is second); review-003 high made the preference live again.
             Assert.That(result.Item1, Is.EqualTo("hc:123"));
             Assert.That(result.Item3, Has.Count.EqualTo(2));
             Assert.That(result.Item3.Any(x => x.ForeignAuthorId == result.Item1), Is.True);
@@ -346,7 +347,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
     { ""id"": 3, ""book_id"": 77, ""title"": ""C"", ""pages"": 50, ""users_count"": 50 }
   ],
   ""book_series"": [],
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", AuthorJson);
 
@@ -369,7 +370,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
     { ""id"": 2, ""book_id"": 77, ""title"": ""B"", ""users_count"": 3 }
   ],
   ""book_series"": [],
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", AuthorJson);
 
@@ -392,7 +393,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
     ""position"": null,
     ""series"": { ""id"": 5, ""name"": ""Dune Chronicles"", ""books_count"": 6, ""author_id"": 123 }
   }],
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", AuthorJson);
 
@@ -455,14 +456,17 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
-        public void get_author_info_with_only_non_author_contribution_has_no_books()
+        public void get_author_info_with_only_edition_typed_contribution_has_no_books()
         {
-            // Review-002 (medium): contributions covers credited roles beyond Author. An author
-            // whose only contribution is a non-author role must not pick up that book, and the
-            // batched book query must not be issued at all.
+            // Review-003 (high): contributable_type names the target kind (Book/Edition), not the
+            // contributor's role. Only Book-targeted contributions feed Author.Books; an
+            // Edition-targeted credit must not pick up the book, and the batched book query must
+            // not be issued at all. Role discrimination (illustrator/translator credits) is
+            // deliberately not attempted: the pinned schema exposes no role vocabulary, only an
+            // opaque contributor_role_id.
             _client.SetTable("authors", AuthorJson);
             _client.SetTable("author_contributions", @"{
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 88, ""contributable_type"": ""Illustrator"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 88, ""contributable_type"": ""Edition"" }]
 }");
             _client.SetTable("author_books", @"{
   ""books"": [{ ""id"": 88, ""title"": ""Illustrated Work"", ""default_ebook_edition_id"": 1 }],
@@ -476,8 +480,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(result.Books.Value, Is.Empty);
             Assert.That(result.Series.Value, Is.Empty);
 
-            // The Illustrator-only contribution is filtered out, so GetHardcoverAuthorBooks is
-            // never reached (review-002 medium: protects the unique Books.TitleSlug index).
+            // The Edition-targeted contribution is filtered out, so GetHardcoverAuthorBooks is
+            // never reached.
             Assert.That(_client.Operations, Is.EqualTo(new[] { "GetHardcoverAuthor", "GetHardcoverAuthorContributions" }));
         }
 
@@ -489,8 +493,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             _client.SetTable("authors", AuthorJson);
             _client.SetTable("author_contributions", @"{
   ""contributions"": [
-    { ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" },
-    { ""author_id"": 123, ""book_id"": 78, ""contributable_type"": ""Author"" }
+    { ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true },
+    { ""author_id"": 123, ""contributable_id"": 78, ""contributable_type"": ""Book"", ""primary_override"": true }
   ]
 }");
             _client.SetTable("author_books", @"{
@@ -532,7 +536,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
     ""position"": 1.5,
     ""series"": { ""id"": 5, ""name"": ""Dune Chronicles"", ""books_count"": 6, ""author_id"": null }
   }],
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", AuthorJson);
 
@@ -553,7 +557,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [],
   ""book_series"": [],
-  ""contributions"": [{ ""author_id"": 999, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 999, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", @"{ ""authors"": [] }");
 
@@ -570,7 +574,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [],
   ""book_series"": [],
-  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+  ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true }]
 }");
             _client.SetTable("authors", AuthorJson);
 
@@ -586,6 +590,19 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_client.Calls[0], Does.Contain("default_ebook_edition_id"));
             Assert.That(_client.Calls[0], Does.Contain("contributable_type"));
             Assert.That(_client.Calls[1], Does.Contain("name_personal"));
+
+            // Review-003 (critical/medium): the contributions root must use the polymorphic link
+            // shape from the pinned SDL -- contributable_id selected, contributable_type "Book"
+            // filter, and no book_id anywhere on the block (contributions has no book_id column).
+            // A whole-document Contains check cannot see that, so extract the root block.
+            var contributionsRoot = RootBlockOf(_client.Calls[0], "contributions");
+            Assert.That(contributionsRoot, Does.Contain("contributable_id"));
+            Assert.That(contributionsRoot, Does.Not.Contain("book_id"));
+            Assert.That(contributionsRoot, Does.Contain(@"contributable_type: {_eq: ""Book""}"));
+
+            // Positive control: editions and book_series legitimately key on book_id.
+            Assert.That(RootBlockOf(_client.Calls[0], "editions"), Does.Contain("book_id: {_eq: $id}"));
+            Assert.That(RootBlockOf(_client.Calls[0], "book_series"), Does.Contain("book_id: {_eq: $id}"));
         }
 
         [Test]
@@ -603,14 +620,57 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_client.VariableJson[1], Does.Contain("\"authorId\":123"));
             Assert.That(_client.VariableJson[2], Does.Contain("\"ids\":[77]"));
 
-            // The contributions query must keep selecting contributable_type: Author.Books is
-            // filtered to Author-typed contributions (review-002 medium).
-            Assert.That(_client.Calls[1], Does.Contain("contributable_type"));
+            // The contributions query must carry the polymorphic link shape plus the
+            // contributable_type "Book" target filter (review-003 critical/high): book_id is not
+            // a contributions column, and Author.Books filters on Book-targeted contributions.
+            var contributionsRoot = RootBlockOf(_client.Calls[1], "contributions");
+            Assert.That(contributionsRoot, Does.Contain("author_id: {_eq: $authorId}"));
+            Assert.That(contributionsRoot, Does.Contain("contributable_id"));
+            Assert.That(contributionsRoot, Does.Not.Contain("book_id"));
+            Assert.That(contributionsRoot, Does.Contain(@"contributable_type: {_eq: ""Book""}"));
 
             // The batched book query must keep selecting the nullable numeric fields.
             Assert.That(_client.Calls[2], Does.Contain("rating"));
             Assert.That(_client.Calls[2], Does.Contain("ratings_count"));
             Assert.That(_client.Calls[2], Does.Contain("default_ebook_edition_id"));
+        }
+
+        // Extracts one GraphQL root block "name(where: {...}) { ... }" with balanced-bracket
+        // matching, so a test can assert the shape of a single root instead of the whole
+        // multi-root document (review-003 medium: a whole-document Contains check cannot see a
+        // schema-invalid field on one root while another root legitimately uses that field).
+        private static string RootBlockOf(string query, string root)
+        {
+            var marker = root + "(where:";
+            var start = query.IndexOf(marker, StringComparison.Ordinal);
+
+            if (start < 0)
+            {
+                throw new InvalidOperationException($"Query has no '{root}' root: {query}");
+            }
+
+            var depth = 0;
+
+            for (var i = start; i < query.Length; i++)
+            {
+                var c = query[i];
+
+                if (c == '(' || c == '{')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == '}')
+                {
+                    depth--;
+
+                    if (depth == 0 && c == '}')
+                    {
+                        return query.Substring(start, i - start + 1);
+                    }
+                }
+            }
+
+            throw new InvalidOperationException($"Unbalanced brackets in query: {query}");
         }
 
         private class FakeHardcoverClient : IHardcoverClient

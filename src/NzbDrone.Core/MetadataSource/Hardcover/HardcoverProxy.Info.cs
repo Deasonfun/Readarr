@@ -25,6 +25,13 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // it because contributor attribution may then be incomplete.
         private const int AuthorBatchRowLimit = 100;
 
+        // Explicit row cap for the detail/batched subqueries below (editions, book_series,
+        // contributions, batched author books). Review-003 (info): without an explicit limit a
+        // server-side default cap would drop rows silently; results that reach the cap are
+        // warned about instead, mirroring AuthorBatchRowLimit. Rows past the cap are dropped,
+        // never guessed.
+        private const int DetailRowLimit = 1000;
+
         // Selection sets shared by the single-book and batched author queries below. The book
         // and edition selections keep the pinned schema fields the ticket lists (the Readarr
         // Book model has no matching members for several of them yet); the author selection is
@@ -84,10 +91,15 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                   author_id
                 }";
 
+        // Review-003 (critical): the pinned SDL's contributions type has no book_id column -- the
+        // author/book link is polymorphic: contributable_id (the target's id) plus
+        // contributable_type (the target kind, "Book" or "Edition"). primary_override is the only
+        // role signal upstream exposes and drives ResolvePrimaryAuthorId below.
         private const string ContributionFields = @"
                 author_id
-                book_id
-                contributable_type";
+                contributable_id
+                contributable_type
+                primary_override";
 
         private const string AuthorFields = @"
                 id
@@ -110,35 +122,35 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
               }
             }";
 
-        private const string AuthorContributionsQuery = @"
+        private static readonly string AuthorContributionsQuery = @"
             query GetHardcoverAuthorContributions($authorId: Int!) {
-              contributions(where: {author_id: {_eq: $authorId}}) {" + ContributionFields + @"
+              contributions(where: {author_id: {_eq: $authorId}, contributable_type: {_eq: ""Book""}}, limit: " + DetailRowLimit + @") {" + ContributionFields + @"
               }
             }";
 
         // One multi-root query per book: book row, editions, series rows and contributions in a
         // single round trip, instead of four sequential queries per book.
-        private const string BookDetailQuery = @"
+        private static readonly string BookDetailQuery = @"
             query GetHardcoverBookDetail($id: Int!) {
               books(where: {id: {_eq: $id}}, limit: 1) {" + BookFields + @"
               }
-              editions(where: {book_id: {_eq: $id}}) {" + EditionFields + @"
+              editions(where: {book_id: {_eq: $id}}, limit: " + DetailRowLimit + @") {" + EditionFields + @"
               }
-              book_series(where: {book_id: {_eq: $id}}) {" + BookSeriesFields + @"
+              book_series(where: {book_id: {_eq: $id}}, limit: " + DetailRowLimit + @") {" + BookSeriesFields + @"
               }
-              contributions(where: {book_id: {_eq: $id}}) {" + ContributionFields + @"
+              contributions(where: {contributable_id: {_eq: $id}, contributable_type: {_eq: ""Book""}}, limit: " + DetailRowLimit + @") {" + ContributionFields + @"
               }
             }";
 
         // One multi-root query per author refresh: every book the author contributed to, with
         // all editions and series rows batched via _in, instead of three queries per book.
-        private const string AuthorBooksQuery = @"
+        private static readonly string AuthorBooksQuery = @"
             query GetHardcoverAuthorBooks($ids: [Int!]!) {
-              books(where: {id: {_in: $ids}}) {" + BookFields + @"
+              books(where: {id: {_in: $ids}}, limit: " + DetailRowLimit + @") {" + BookFields + @"
               }
-              editions(where: {book_id: {_in: $ids}}) {" + EditionFields + @"
+              editions(where: {book_id: {_in: $ids}}, limit: " + DetailRowLimit + @") {" + EditionFields + @"
               }
-              book_series(where: {book_id: {_in: $ids}}) {" + BookSeriesFields + @"
+              book_series(where: {book_id: {_in: $ids}}, limit: " + DetailRowLimit + @") {" + BookSeriesFields + @"
               }
             }";
 
@@ -199,7 +211,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new BookNotFoundException(id);
             }
 
+            WarnIfTruncated($"book {id}", "editions", detail?.Editions?.Count ?? 0);
+            WarnIfTruncated($"book {id}", "book_series", detail?.BookSeries?.Count ?? 0);
+
             var contributions = detail?.Contributions ?? new List<HardcoverContribution>();
+            WarnIfTruncated($"book {id}", "contributions", contributions.Count);
+
             var authorIds = contributions.Select(x => x.AuthorId).Where(x => x > 0).Distinct().ToList();
 
             if (!authorIds.Any())
@@ -274,6 +291,22 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             throw new BookNotFoundException(readarrId);
         }
 
+        // Review-003 (low): Books.TitleSlug, Editions.TitleSlug and AuthorMetadata slugs carry
+        // unique indexes, and the BookInfoProxy reference seeds them with a bare foreign id.
+        // Hardcover ids are small integers that can equal a Goodreads numeric id in a mixed-source
+        // library, so slugs are namespaced "hc-{id}" -- a deliberate deviation from the reference.
+        private static string NamespacedSlug(int id) => $"hc-{id}";
+
+        // Review-003 (info): warn when a capped query returns exactly the cap, mirroring the
+        // AuthorBatchRowLimit guard; rows past the cap are dropped, never guessed.
+        private void WarnIfTruncated(string context, string root, int count)
+        {
+            if (count >= DetailRowLimit)
+            {
+                _logger.Warn("Hardcover {0}: {1} query returned {2} rows (row limit {3}); results may be truncated", context, root, count, DetailRowLimit);
+            }
+        }
+
         // Author.Books and Author.Series must always be non-null collections: RefreshAuthorService
         // reaches MetadataProfileService.FilterBooks, which dereferences input.Series.Value and
         // input.Books.Value on every author refresh.
@@ -283,26 +316,34 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             author.Series = new List<Series>();
 
             var contributionsData = _client.ExecuteAsync<HardcoverContributionList>(AuthorContributionsQuery, new { authorId = authorId }).GetAwaiter().GetResult();
+            var contributions = contributionsData?.Contributions ?? new List<HardcoverContribution>();
+            WarnIfTruncated($"author {authorId}", "contributions", contributions.Count);
 
-            // Review-002 (medium): contributions covers every credited role (illustrator,
-            // translator, ...). Author.Books must contain only books the author is credited as
-            // Author on, or child sync would monitor books they did not write and collide with
-            // the unique Books.TitleSlug index. Item3 in GetBookInfo stays role-agnostic.
-            var bookIds = (contributionsData?.Contributions ?? new List<HardcoverContribution>())
-                .Where(x => string.Equals(x.ContributableType, "Author", StringComparison.OrdinalIgnoreCase))
-                .Select(x => x.BookId)
+            // Review-003 (high): contributable_type names the kind of the contribution target
+            // ("Book" or "Edition"), never the contributor's role -- the previous "Author" filter
+            // matched nothing and emptied Author.Books for every author. Role discrimination
+            // (illustrator, translator) is deliberately not attempted: the pinned schema exposes
+            // only an opaque contributor_role_id with no role vocabulary, so every Book-targeted
+            // credit of the author is listed. Item3 in GetBookInfo stays role-agnostic.
+            var bookIds = contributions
+                .Where(x => string.Equals(x.ContributableType, "Book", StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.ContributableId)
                 .Where(x => x > 0)
                 .Distinct()
                 .ToList();
 
             if (!bookIds.Any())
             {
-                _logger.Debug("Hardcover author {0} has no contributions typed Author", authorId);
+                _logger.Debug("Hardcover author {0} has no Book-typed contributions", authorId);
                 return;
             }
 
             var detail = _client.ExecuteAsync<HardcoverDetailData>(AuthorBooksQuery, new { ids = bookIds }).GetAwaiter().GetResult();
             var bookRows = detail?.Books ?? new List<HardcoverBookResource>();
+
+            WarnIfTruncated($"author {authorId}", "books", bookRows.Count);
+            WarnIfTruncated($"author {authorId}", "editions", detail?.Editions?.Count ?? 0);
+            WarnIfTruncated($"author {authorId}", "book_series", detail?.BookSeries?.Count ?? 0);
 
             if (!bookRows.Any())
             {
@@ -420,7 +461,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             var metadata = new AuthorMetadata
             {
                 ForeignAuthorId = $"hc:{row.Id}",
-                TitleSlug = row.Id.ToString(),
+                TitleSlug = NamespacedSlug(row.Id),
                 Name = name,
                 Overview = row.Bio
             };
@@ -455,12 +496,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         }
 
         // Documented primary-contributor rule for the tuple's Item1 and for SeriesBookLink.IsPrimary:
-        // prefer a contribution explicitly typed "Author" (case-insensitive contributable_type), in
-        // response order; otherwise the first contribution with a positive author id. Item3 stays
-        // role-agnostic and keeps every contributor.
+        // prefer a contribution carrying primary_override (the only role signal the pinned schema
+        // exposes), in response order; otherwise the first contribution with a positive author id.
+        // Item3 stays role-agnostic and keeps every contributor. Review-003 (high): the previous
+        // preference for contributable_type == "Author" was dead code -- contributable_type names
+        // the target kind (Book/Edition), never a role.
         private static int ResolvePrimaryAuthorId(List<HardcoverContribution> contributions)
         {
-            var primary = contributions.FirstOrDefault(x => string.Equals(x.ContributableType, "Author", StringComparison.OrdinalIgnoreCase) && x.AuthorId > 0)
+            var primary = contributions.FirstOrDefault(x => x.PrimaryOverride == true && x.AuthorId > 0)
                 ?? contributions.FirstOrDefault(x => x.AuthorId > 0);
 
             if (primary == null)
@@ -478,7 +521,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             var book = new Book
             {
                 ForeignBookId = $"hc:{row.Id}",
-                TitleSlug = row.Id.ToString(),
+                TitleSlug = NamespacedSlug(row.Id),
                 Title = row.Title,
                 CleanTitle = Parser.Parser.CleanAuthorName(row.Title),
                 ReleaseDate = row.ReleaseDate,
@@ -608,7 +651,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             var edition = new Edition
             {
                 ForeignEditionId = $"hc:{row.Id}",
-                TitleSlug = row.Id.ToString(),
+                TitleSlug = NamespacedSlug(row.Id),
                 Title = row.Title.IsNotNullOrWhiteSpace() ? row.Title.CleanSpaces() : row.Title,
                 Isbn13 = row.Isbn13,
                 Asin = row.Asin,
@@ -801,11 +844,18 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             [JsonPropertyName("author_id")]
             public int AuthorId { get; set; }
 
-            [JsonPropertyName("book_id")]
-            public int BookId { get; set; }
+            // Review-003 (critical): contributable_id is the polymorphic link column (the book or
+            // edition id); the pinned SDL's contributions type has no book_id column.
+            [JsonPropertyName("contributable_id")]
+            public int ContributableId { get; set; }
 
             [JsonPropertyName("contributable_type")]
             public string ContributableType { get; set; }
+
+            // Review-003 (high): primary_override is the only role signal upstream exposes; it
+            // drives ResolvePrimaryAuthorId.
+            [JsonPropertyName("primary_override")]
+            public bool? PrimaryOverride { get; set; }
         }
 
         public class HardcoverContributionList
