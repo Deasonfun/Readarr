@@ -9,11 +9,10 @@ using NzbDrone.Core.Books;
 namespace NzbDrone.Core.MetadataSource.Hardcover
 {
     // Discovery surface (ticket 2 of 4 in the native Hardcover chain): the search methods that
-    // turn Hardcover hits into Readarr model objects. The class deliberately implements NO
-    // NzbDrone.Core.MetadataSource interface yet — the container auto-registers every concrete
-    // class by the interfaces it implements, so implementing IProvideBookInfo/IProvideAuthorInfo
-    // here would silently displace BookInfoProxy before ticket 4 retires it. Ticket 4 adds the
-    // interface list as a one-line change.
+    // turn Hardcover hits into Readarr model objects. Ticket 4 bound this class to the five
+    // NzbDrone.Core.MetadataSource provider interfaces (IProvideAuthorInfo, IProvideBookInfo,
+    // ISearchForNewBook, ISearchForNewAuthor, ISearchForNewEntity) on the HardcoverProxy.Info.cs
+    // declaration; the container auto-registers concrete classes by the interfaces they implement.
     //
     // Shared mapping helpers (MapBook, MapEdition, MapAuthorMetadata, GetAuthorRows,
     // ResolvePrimaryAuthorId), the selection-set constants and the response resource classes all
@@ -193,10 +192,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return rows.Select(MapSearchAuthor).ToList();
         }
 
-        // Authors first, then books, mirroring BookInfoProxy.SearchForNewEntity's shape. Both
-        // halves are de-duplicated on their foreign id (assumption flagged for review: the exact
-        // BookInfoProxy de-duplication behaviour was not copied because the class is off-limits
-        // for this ticket).
+        // Authors first, then books. Both halves are de-duplicated on their foreign id.
         public List<object> SearchForNewEntity(string title)
         {
             var results = new List<object>();
@@ -217,8 +213,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             var seenBookIds = new HashSet<string>();
 
-            // Mirror the retired BookInfoProxy.SearchForNewEntity shape: the book half carries only
-            // the default/monitored edition, keeping the entity-search response small (review F8).
+            // The book half carries only the default/monitored edition, keeping the entity-search
+            // response small (review F8).
             foreach (var book in SearchForNewBook(title, null, getAllEditions: false))
             {
                 if (seenBookIds.Add(book.ForeignBookId))

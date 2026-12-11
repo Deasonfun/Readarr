@@ -324,8 +324,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(results[1], Is.InstanceOf<Book>());
             Assert.That(((Book)results[1]).ForeignBookId, Is.EqualTo("hc:77"));
 
-            // The book half mirrors the retired BookInfoProxy.SearchForNewEntity shape: only the
-            // monitored edition is attached, keeping the entity-search response small (review F8).
+            // The book half carries only the monitored edition, keeping the entity-search response
+            // small (review F8).
             Assert.That(((Book)results[1]).Editions.Value, Has.Count.EqualTo(1));
         }
 

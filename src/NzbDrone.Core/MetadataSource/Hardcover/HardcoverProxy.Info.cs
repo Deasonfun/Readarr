@@ -13,12 +13,12 @@ using NzbDrone.Core.MediaCover;
 
 namespace NzbDrone.Core.MetadataSource.Hardcover
 {
-    public partial class HardcoverProxy
+    public partial class HardcoverProxy : IProvideAuthorInfo, IProvideBookInfo, ISearchForNewBook, ISearchForNewAuthor, ISearchForNewEntity
     {
         private const string IdPrefix = "hc:";
 
-        // Author row cache lifetime, mirroring BookInfoProxy's short-lived author cache, so
-        // repeated contributor lookups inside one refresh cycle do not re-fetch author rows.
+        // Author row cache lifetime, so repeated contributor lookups inside one refresh cycle
+        // do not re-fetch author rows.
         private const int AuthorCacheMinutes = 10;
 
         // Row cap of the batched AuthorsQuery below; GetBookInfo warns when a result reaches
@@ -165,7 +165,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         }
 
         // Review-002 (low): useCache gates only the author-row fetch below; the contributions
-        // and batched book queries in MapAuthorBooks always run, mirroring BookInfoProxy.
+        // and batched book queries in MapAuthorBooks always run.
         public Author GetAuthorInfo(string readarrId, bool useCache = true)
         {
             var authorId = ParseHardcoverAuthorId(readarrId);
@@ -292,7 +292,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         }
 
         // Review-003 (low): Books.TitleSlug, Editions.TitleSlug and AuthorMetadata slugs carry
-        // unique indexes, and the BookInfoProxy reference seeds them with a bare foreign id.
+        // unique indexes, and the retired BookInfo proxy seeded them with a bare foreign id.
         // Hardcover ids are small integers that can equal a Goodreads numeric id in a mixed-source
         // library, so slugs are namespaced "hc-{id}" -- a deliberate deviation from the reference.
         private static string NamespacedSlug(int id) => $"hc-{id}";
@@ -570,7 +570,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 }
             }
 
-            // Parity with BookInfoProxy.MapBook: a Hardcover book row always represents a real book record.
+            // A Hardcover book row always represents a real book record.
             book.AnyEditionOk = true;
 
             return book;
@@ -604,7 +604,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return monitored.Id;
         }
 
-        // Wires series <-> book links in both directions, mirroring BookInfoProxy.MapSeriesLinks.
+        // Wires series <-> book links in both directions.
         // IsPrimary compares the series' own author against the book's primary contributor; an
         // unattributed series (no author_id) is treated as primary so SkipSeriesSecondary profiles
         // do not silently drop the book.
