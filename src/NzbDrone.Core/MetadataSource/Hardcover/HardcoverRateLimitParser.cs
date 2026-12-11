@@ -12,9 +12,10 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
     /// </summary>
     internal static class HardcoverRateLimitParser
     {
-        // Sanity bound for RateLimit reset parameters: values above this are treated as
-        // unparseable (likely epoch timestamps, which are ambiguous with delta-seconds)
-        // rather than parking the client for weeks.
+        // Sanity bound for every server hint (Retry-After delta-seconds, Retry-After
+        // HTTP-date, and RateLimit reset): values above this are treated as unparseable
+        // (likely epoch timestamps, which are ambiguous with delta-seconds) rather than
+        // parking the process-wide client for weeks.
         private static readonly TimeSpan MaxResetWindow = TimeSpan.FromHours(24);
 
         private static readonly Regex ResetParameter = new Regex(@"reset\s*=\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -47,14 +48,26 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             // delta-seconds form, e.g. "12".
             if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
             {
-                return seconds <= 0 ? TimeSpan.Zero : TimeSpan.FromSeconds(seconds);
+                if (seconds <= 0)
+                {
+                    return TimeSpan.Zero;
+                }
+
+                // Reject epoch-scale values before converting: this also keeps an absurd
+                // header from throwing ArgumentOutOfRangeException out of TimeSpan.
+                return seconds > MaxResetWindow.TotalSeconds ? (TimeSpan?)null : TimeSpan.FromSeconds(seconds);
             }
 
             // HTTP-date form, e.g. "Wed, 21 Oct 2015 07:28:00 GMT".
             if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date))
             {
                 var delta = date.UtcDateTime - nowUtc;
-                return delta <= TimeSpan.Zero ? TimeSpan.Zero : delta;
+                if (delta <= TimeSpan.Zero)
+                {
+                    return TimeSpan.Zero;
+                }
+
+                return delta > MaxResetWindow ? (TimeSpan?)null : delta;
             }
 
             return null;

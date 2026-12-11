@@ -48,7 +48,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var response = await SendAsync(BuildRequest(token, query, variables));
+                var response = await SendAsync(BuildRequest(token, query, variables), cancellationToken);
                 var status = (int)response.StatusCode;
 
                 if (status == RateLimitedStatusCode)
@@ -116,13 +116,15 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return request;
         }
 
-        private async Task<HttpResponse> SendAsync(HttpRequest request)
+        private async Task<HttpResponse> SendAsync(HttpRequest request, CancellationToken cancellationToken)
         {
             // Every outbound GraphQL POST funnels through this single send method, so pacing
             // here structurally covers all call paths: a page lookup during a burst queues
             // like anything else. Acquire is deliberately outside the try below so budget
-            // and cancellation exceptions are not re-wrapped as transport failures.
-            _rateLimiter.Acquire();
+            // and cancellation exceptions are not re-wrapped as transport failures. The
+            // caller's token is threaded through so a request blocked waiting for a token or
+            // sitting in a cooldown is cancelled promptly instead of running out the bucket.
+            _rateLimiter.Acquire(cancellationToken);
 
             try
             {

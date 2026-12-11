@@ -101,5 +101,36 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(12)));
         }
+
+        [Test]
+        public void epoch_like_retry_after_is_rejected_rather_than_parking_the_client()
+        {
+            // Same hazard as the RateLimit path: a 56-year cooldown would wedge the
+            // process-wide singleton limiter until restart, so it is treated as unparseable.
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "1767240000")), Now);
+
+            Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public void retry_after_http_date_beyond_the_sanity_window_is_rejected()
+        {
+            // Two days ahead exceeds the 24h MaxResetWindow and must not be honoured literally.
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(Headers(("Retry-After", "Sat, 03 Jan 2026 12:00:00 GMT")), Now);
+
+            Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public void oversized_retry_after_falls_back_to_the_rate_limit_hint()
+        {
+            // The oversized Retry-After is discarded without throwing, and the remaining
+            // usable server hint still paces the client.
+            var window = HardcoverRateLimitParser.ParseCooldownWindow(
+                Headers(("Retry-After", "999999999999999999"), ("RateLimit", "limit=60, remaining=0, reset=7")),
+                Now);
+
+            Assert.That(window, Is.EqualTo(TimeSpan.FromSeconds(7)));
+        }
     }
 }

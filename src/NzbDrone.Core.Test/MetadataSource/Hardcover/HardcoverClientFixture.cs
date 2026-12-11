@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Moq;
 using NLog;
@@ -298,6 +299,35 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(eleventh.Wait(TimeSpan.FromSeconds(1)), Is.True);
 
             Assert.That(_requests, Has.Count.EqualTo(11));
+        }
+
+        [Test]
+        public void cancellation_is_observed_while_the_request_is_queued_behind_the_limiter()
+        {
+            // Drain the seeded burst: the next request must block inside Acquire, never on
+            // the wire. If SendAsync did not thread the token through, the cancel below
+            // would leave the task parked until a token refills and this test would fail.
+            for (var i = 0; i < 10; i++)
+            {
+                _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult();
+            }
+
+            Assert.That(_requests, Has.Count.EqualTo(10));
+
+            using var cancellation = new CancellationTokenSource();
+            var queued = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null, cancellation.Token));
+
+            Assert.That(queued.Wait(TimeSpan.FromMilliseconds(150)), Is.False, "the request must be queued behind the drained bucket");
+            Assert.That(_requests, Has.Count.EqualTo(10), "a queued request must not reach the wire");
+
+            cancellation.Cancel();
+
+            // AsyncWaitHandle rather than Task.Wait: Wait throws AggregateException when the
+            // task completes as canceled, which is the expected outcome here.
+            Assert.That(((IAsyncResult)queued).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(2)), Is.True, "cancellation must be observed within the limiter's bounded wait slices");
+            Assert.That(queued.IsCanceled, Is.True, "the queued request must surface cancellation");
+
+            Assert.That(_requests, Has.Count.EqualTo(10), "the cancelled request must never have been sent");
         }
 
         [Test]
