@@ -97,16 +97,17 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         private void AdvanceClockUntilCompleted(Task task)
         {
             // The limiter never sleeps; it blocks on bounded Monitor.Wait slices. The pump
-            // advances fake time in coarse steps and yields briefly between steps so a
+            // advances fake time in one-second steps so every requested cooldown (including the
+            // 60 s headerless-429 floor) is observable, and yields briefly between steps so a
             // background task can observe the pulse and make progress.
             var deadline = Stopwatch.StartNew();
             while (!task.IsCompleted && deadline.ElapsedMilliseconds < 5000)
             {
-                _clock.Advance(TimeSpan.FromSeconds(2));
+                _clock.Advance(TimeSpan.FromSeconds(1));
 
                 try
                 {
-                    task.Wait(50);
+                    task.Wait(5);
                 }
                 catch (AggregateException)
                 {
@@ -214,6 +215,43 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
+        public void headerless_rate_limited_response_waits_a_full_upstream_window_before_retrying()
+        {
+            // No Retry-After/RateLimit hint: the limiter must fall back to one full 60-second
+            // upstream window. The previous 1.2 s fallback retried inside the same exhausted
+            // window, so the retry was rate limited again and the book failed.
+            _statusOverrides = new Queue<HttpStatusCode>(new[] { (HttpStatusCode)429, HttpStatusCode.OK });
+
+            var task = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            AdvanceClockUntilCompleted(task);
+
+            Assert.That(task.IsCompletedSuccessfully, Is.True, "the 429 must be retried, not thrown at");
+            Assert.That(_requests, Has.Count.EqualTo(2));
+
+            var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
+            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(60)), "a headerless 429 must wait a full upstream window, not one refill interval");
+        }
+
+        [Test]
+        public void cancellation_during_hint_parsing_propagates_instead_of_falling_back_to_the_default_cooldown()
+        {
+            // A cancelled parse is not an unparseable hint: the old catch(Exception) swallowed
+            // OperationCanceledException, retried, and hid the cancellation.
+            _status = (HttpStatusCode)429;
+
+            var limiter = new Mock<IHardcoverRateLimiter>();
+            limiter.SetupGet(l => l.UtcNow).Throws(new OperationCanceledException("cancelled"));
+            limiter.Setup(l => l.EnterCooldown(It.IsAny<TimeSpan?>())).Returns(new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Utc));
+
+            var subject = new HardcoverClient(_config.Object, _http.Object, limiter.Object, LogManager.GetLogger(nameof(HardcoverClientFixture)));
+
+            Assert.Throws<OperationCanceledException>(() => subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(_requests, Has.Count.EqualTo(1), "cancellation must surface on the first 429 without a retry");
+            limiter.Verify(l => l.EnterCooldown(It.IsAny<TimeSpan?>()), Times.Never());
+        }
+
+        [Test]
         public void rate_limited_with_oversized_reset_hints_cools_down_and_retries_instead_of_throwing()
         {
             // Epoch-scale reset hints used to overflow TimeSpan.FromSeconds inside the 429
@@ -230,7 +268,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_requests, Has.Count.EqualTo(2));
 
             var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
-            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1.2)), "a discarded hint must still engage the default cooldown");
+            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(60)), "a discarded hint must still engage the full default cooldown");
         }
 
         [Test]

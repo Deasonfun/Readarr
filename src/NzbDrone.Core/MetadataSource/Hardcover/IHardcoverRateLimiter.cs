@@ -26,8 +26,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
         /// <summary>
         /// Puts the shared bucket into a cooldown for at least the indicated window so every
-        /// queued and in-flight caller waits. A null or non-positive window floors to one
-        /// refill interval rather than retrying blind. Returns the cooldown horizon (UTC).
+        /// queued and in-flight caller waits. A null or non-positive window floors to one full
+        /// 60-second upstream window rather than retrying blind. Returns the cooldown horizon (UTC).
         /// </summary>
         DateTime EnterCooldown(TimeSpan? window);
     }
