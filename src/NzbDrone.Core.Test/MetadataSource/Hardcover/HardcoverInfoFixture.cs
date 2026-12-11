@@ -454,6 +454,165 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_client.Calls, Is.Empty);
         }
 
+        [Test]
+        public void get_author_info_with_only_non_author_contribution_has_no_books()
+        {
+            // Review-002 (medium): contributions covers credited roles beyond Author. An author
+            // whose only contribution is a non-author role must not pick up that book, and the
+            // batched book query must not be issued at all.
+            _client.SetTable("authors", AuthorJson);
+            _client.SetTable("author_contributions", @"{
+  ""contributions"": [{ ""author_id"": 123, ""book_id"": 88, ""contributable_type"": ""Illustrator"" }]
+}");
+            _client.SetTable("author_books", @"{
+  ""books"": [{ ""id"": 88, ""title"": ""Illustrated Work"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [{ ""id"": 1, ""book_id"": 88, ""title"": ""Illustrated Work Ebook"", ""users_count"": 5 }],
+  ""book_series"": []
+}");
+
+            var result = _subject.GetAuthorInfo("hc:123");
+
+            Assert.That(result.Books.Value, Is.Not.Null);
+            Assert.That(result.Books.Value, Is.Empty);
+            Assert.That(result.Series.Value, Is.Empty);
+
+            // The Illustrator-only contribution is filtered out, so GetHardcoverAuthorBooks is
+            // never reached (review-002 medium: protects the unique Books.TitleSlug index).
+            Assert.That(_client.Operations, Is.EqualTo(new[] { "GetHardcoverAuthor", "GetHardcoverAuthorContributions" }));
+        }
+
+        [Test]
+        public void get_author_info_with_null_book_rating_maps_without_throwing()
+        {
+            // Review-002 (high): books.rating is nullable upstream. One unrated book must not
+            // fail the whole batched author payload; it maps to a zero rating.
+            _client.SetTable("authors", AuthorJson);
+            _client.SetTable("author_contributions", @"{
+  ""contributions"": [
+    { ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" },
+    { ""author_id"": 123, ""book_id"": 78, ""contributable_type"": ""Author"" }
+  ]
+}");
+            _client.SetTable("author_books", @"{
+  ""books"": [
+    { ""id"": 77, ""title"": ""Dune"", ""rating"": null, ""ratings_count"": 0, ""default_ebook_edition_id"": 1 },
+    { ""id"": 78, ""title"": ""Dune Messiah"", ""rating"": 4.2, ""ratings_count"": 50, ""default_ebook_edition_id"": 2 }
+  ],
+  ""editions"": [
+    { ""id"": 1, ""book_id"": 77, ""title"": ""Dune Ebook"", ""edition_format"": ""Ebook"", ""users_count"": 10 },
+    { ""id"": 2, ""book_id"": 78, ""title"": ""Messiah Ebook"", ""edition_format"": ""Ebook"", ""users_count"": 10 }
+  ],
+  ""book_series"": []
+}");
+
+            var result = _subject.GetAuthorInfo("hc:123");
+
+            Assert.That(result.Books.Value, Has.Count.EqualTo(2));
+
+            var unrated = result.Books.Value.Single(x => x.ForeignBookId == "hc:77");
+            Assert.That(unrated.Ratings.Value, Is.EqualTo(0m));
+            Assert.That(unrated.Ratings.Votes, Is.EqualTo(0));
+
+            var rated = result.Books.Value.Single(x => x.ForeignBookId == "hc:78");
+            Assert.That(rated.Ratings.Value, Is.EqualTo(4.2m).Within(0.001m));
+            Assert.That(rated.Ratings.Votes, Is.EqualTo(50));
+        }
+
+        [Test]
+        public void get_book_info_with_null_series_author_id_treats_link_as_primary()
+        {
+            // Review-002 (high): series.author_id is nullable. A null must not fail the payload;
+            // an unattributed series keeps its links primary (the documented tie-break).
+            _client.SetTable("book_detail", @"{
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune Ebook"", ""edition_format"": ""Ebook"", ""users_count"": 10 }],
+  ""book_series"": [{
+    ""book_id"": 77,
+    ""series_id"": 5,
+    ""position"": 1.5,
+    ""series"": { ""id"": 5, ""name"": ""Dune Chronicles"", ""books_count"": 6, ""author_id"": null }
+  }],
+  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+}");
+            _client.SetTable("authors", AuthorJson);
+
+            var result = _subject.GetBookInfo("hc:77");
+
+            var link = result.Item2.SeriesLinks.Value.Single();
+            Assert.That(link.IsPrimary, Is.True);
+            Assert.That(link.Series.Value.ForeignSeriesId, Is.EqualTo("hc:5"));
+        }
+
+        [Test]
+        public void get_book_info_with_unresolvable_contributors_throws_book_not_found()
+        {
+            // Review-002 (low): contributions exist but no author row resolves (deleted/merged
+            // upstream, or ids beyond the batch limit). The tuple contract needs an author; the
+            // old code threw InvalidOperationException from .First(), which callers do not catch.
+            _client.SetTable("book_detail", @"{
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [],
+  ""book_series"": [],
+  ""contributions"": [{ ""author_id"": 999, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+}");
+            _client.SetTable("authors", @"{ ""authors"": [] }");
+
+            Assert.Throws<BookNotFoundException>(() => _subject.GetBookInfo("hc:77"));
+        }
+
+        [Test]
+        public void get_book_info_posts_expected_variables_and_selection_set()
+        {
+            // Review-002 (info): the fake now records the posted variables and query text, so a
+            // renamed variable or a dropped selection-set field fails here instead of silently
+            // returning canned data.
+            _client.SetTable("book_detail", @"{
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [],
+  ""book_series"": [],
+  ""contributions"": [{ ""author_id"": 123, ""book_id"": 77, ""contributable_type"": ""Author"" }]
+}");
+            _client.SetTable("authors", AuthorJson);
+
+            _subject.GetBookInfo("hc:77");
+
+            // GetHardcoverBookDetail posts $id; the batched contributor query posts $ids.
+            Assert.That(_client.VariableJson[0], Does.Contain("\"id\":77"));
+            Assert.That(_client.VariableJson[1], Does.Contain("\"ids\":[123]"));
+
+            // Selection-set drift guard: fields the mapping and the review fixes depend on.
+            Assert.That(_client.Calls[0], Does.Contain("rating"));
+            Assert.That(_client.Calls[0], Does.Contain("ratings_count"));
+            Assert.That(_client.Calls[0], Does.Contain("default_ebook_edition_id"));
+            Assert.That(_client.Calls[0], Does.Contain("contributable_type"));
+            Assert.That(_client.Calls[1], Does.Contain("name_personal"));
+        }
+
+        [Test]
+        public void get_author_info_posts_expected_variables_and_selection_set()
+        {
+            _client.SetTable("authors", AuthorJson);
+            _client.SetTable("author_contributions", AuthorContributionsJson);
+            _client.SetTable("author_books", AuthorBooksJson);
+
+            _subject.GetAuthorInfo("hc:123");
+
+            // GetHardcoverAuthor posts $id, the contributions query posts $authorId, and the
+            // batched book query posts $ids.
+            Assert.That(_client.VariableJson[0], Does.Contain("\"id\":123"));
+            Assert.That(_client.VariableJson[1], Does.Contain("\"authorId\":123"));
+            Assert.That(_client.VariableJson[2], Does.Contain("\"ids\":[77]"));
+
+            // The contributions query must keep selecting contributable_type: Author.Books is
+            // filtered to Author-typed contributions (review-002 medium).
+            Assert.That(_client.Calls[1], Does.Contain("contributable_type"));
+
+            // The batched book query must keep selecting the nullable numeric fields.
+            Assert.That(_client.Calls[2], Does.Contain("rating"));
+            Assert.That(_client.Calls[2], Does.Contain("ratings_count"));
+            Assert.That(_client.Calls[2], Does.Contain("default_ebook_edition_id"));
+        }
+
         private class FakeHardcoverClient : IHardcoverClient
         {
             private static readonly JsonSerializerOptions SerializerOptions = new JsonSerializerOptions
@@ -478,6 +637,10 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             public List<string> Calls { get; } = new List<string>();
             public List<string> Operations { get; } = new List<string>();
 
+            // Review-002 (info): record the serialized posted variables so tests can assert the
+            // $id/$authorId/$ids payloads, not just which operation ran.
+            public List<string> VariableJson { get; } = new List<string>();
+
             public void SetTable(string table, string dataJson)
             {
                 _tableData[table] = dataJson;
@@ -487,6 +650,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
                 where T : class
             {
                 Calls.Add(query);
+                VariableJson.Add(JsonSerializer.Serialize(variables, SerializerOptions));
 
                 var operation = OperationOf(query);
                 Operations.Add(operation);

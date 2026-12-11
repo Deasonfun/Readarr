@@ -21,6 +21,10 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // repeated contributor lookups inside one refresh cycle do not re-fetch author rows.
         private const int AuthorCacheMinutes = 10;
 
+        // Row cap of the batched AuthorsQuery below; GetBookInfo warns when a result reaches
+        // it because contributor attribution may then be incomplete.
+        private const int AuthorBatchRowLimit = 100;
+
         // Selection sets shared by the single-book and batched author queries below. The book
         // and edition selections keep the pinned schema fields the ticket lists (the Readarr
         // Book model has no matching members for several of them yet); the author selection is
@@ -148,6 +152,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             _logger = LogManager.GetCurrentClassLogger();
         }
 
+        // Review-002 (low): useCache gates only the author-row fetch below; the contributions
+        // and batched book queries in MapAuthorBooks always run, mirroring BookInfoProxy.
         public Author GetAuthorInfo(string readarrId, bool useCache = true)
         {
             var authorId = ParseHardcoverAuthorId(readarrId);
@@ -206,7 +212,23 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new BookNotFoundException(id);
             }
 
-            var authorMetadata = GetAuthorRows(authorIds).Select(MapAuthorMetadata).ToList();
+            var authorRows = GetAuthorRows(authorIds);
+
+            if (authorRows.Count >= AuthorBatchRowLimit)
+            {
+                _logger.Warn("Hardcover book {0}: contributor author query returned {1} rows (batch limit); some contributors may be unattributed", id, authorRows.Count);
+            }
+
+            var authorMetadata = authorRows.Select(MapAuthorMetadata).ToList();
+
+            if (authorMetadata.Count == 0)
+            {
+                // Review-002 (low): deleted/merged upstream authors or ids beyond the batch
+                // limit leave no author row. Item1/Item3 need an author, and both callers
+                // handle BookNotFoundException; an InvalidOperationException here would not.
+                _logger.Debug("Hardcover book {0}: no contributor returned an author row; cannot attribute an author", id);
+                throw new BookNotFoundException(id);
+            }
 
             var primaryAuthorId = ResolvePrimaryAuthorId(contributions);
             var primary = authorMetadata.FirstOrDefault(x => x.ForeignAuthorId == $"hc:{primaryAuthorId}");
@@ -214,7 +236,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             if (primary == null)
             {
                 _logger.Debug("Hardcover book {0}: primary contributor hc:{1} returned no author row", id, primaryAuthorId);
-                primary = authorMetadata.First();
+                primary = authorMetadata.FirstOrDefault();
             }
 
             var book = MapBook(bookRow, detail?.Editions);
@@ -261,7 +283,13 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             author.Series = new List<Series>();
 
             var contributionsData = _client.ExecuteAsync<HardcoverContributionList>(AuthorContributionsQuery, new { authorId = authorId }).GetAwaiter().GetResult();
+
+            // Review-002 (medium): contributions covers every credited role (illustrator,
+            // translator, ...). Author.Books must contain only books the author is credited as
+            // Author on, or child sync would monitor books they did not write and collide with
+            // the unique Books.TitleSlug index. Item3 in GetBookInfo stays role-agnostic.
             var bookIds = (contributionsData?.Contributions ?? new List<HardcoverContribution>())
+                .Where(x => string.Equals(x.ContributableType, "Author", StringComparison.OrdinalIgnoreCase))
                 .Select(x => x.BookId)
                 .Where(x => x > 0)
                 .Distinct()
@@ -269,7 +297,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             if (!bookIds.Any())
             {
-                _logger.Debug("Hardcover author {0} has no contributed books", authorId);
+                _logger.Debug("Hardcover author {0} has no contributions typed Author", authorId);
                 return;
             }
 
@@ -358,8 +386,17 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         {
             row = null;
 
-            if (!_authorCache.TryGetValue(authorId, out var entry) || entry.ExpiresUtc <= DateTime.UtcNow)
+            if (!_authorCache.TryGetValue(authorId, out var entry))
             {
+                return false;
+            }
+
+            if (entry.ExpiresUtc <= DateTime.UtcNow)
+            {
+                // Review-002 (low): drop expired entries instead of retaining them for the
+                // lifetime of the process. The key-value overload removes only the entry we
+                // actually observed, so a concurrent refresh is not evicted.
+                _authorCache.TryRemove(new KeyValuePair<int, CachedAuthorRow>(authorId, entry));
                 return false;
             }
 
@@ -445,10 +482,13 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 Title = row.Title,
                 CleanTitle = Parser.Parser.CleanAuthorName(row.Title),
                 ReleaseDate = row.ReleaseDate,
+
+                // books.rating is nullable upstream (unrated books); coalesce here so one
+                // null cannot fail the whole batched payload (review-002 high).
                 Ratings = new Ratings
                 {
                     Votes = row.RatingsCount,
-                    Value = (decimal)row.Rating
+                    Value = Math.Round((decimal)(row.Rating ?? 0f), 2)
                 },
                 SeriesLinks = new List<SeriesBookLink>()
             };
@@ -542,7 +582,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     series.LinkItems = new List<SeriesBookLink>();
                     seriesDict.Add(row.SeriesId, series);
 
-                    if (row.Series.AuthorId <= 0)
+                    if (row.Series.AuthorId.GetValueOrDefault() <= 0)
                     {
                         _logger.Debug("Hardcover series {0} has no author; its links are treated as primary", series.ForeignSeriesId);
                     }
@@ -553,7 +593,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     Book = book,
                     Series = series,
                     Position = row.Position?.ToString(CultureInfo.InvariantCulture),
-                    IsPrimary = row.Series.AuthorId <= 0 || row.Series.AuthorId == primaryAuthorId
+                    IsPrimary = row.Series.AuthorId.GetValueOrDefault() <= 0 || row.Series.AuthorId == primaryAuthorId
                 };
 
                 series.LinkItems.Value.Add(link);
@@ -660,7 +700,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public DateTime? ReleaseDate { get; set; }
 
             [JsonPropertyName("rating")]
-            public float Rating { get; set; }
+            public float? Rating { get; set; }
 
             [JsonPropertyName("ratings_count")]
             public int RatingsCount { get; set; }
@@ -753,7 +793,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public int BooksCount { get; set; }
 
             [JsonPropertyName("author_id")]
-            public int AuthorId { get; set; }
+            public int? AuthorId { get; set; }
         }
 
         public class HardcoverContribution
