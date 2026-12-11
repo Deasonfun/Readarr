@@ -98,7 +98,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                             _logger.Warn("Hardcover daily request budget exhausted ({0} requests per UTC day); refusing further requests until UTC midnight", limit);
                         }
 
-                        throw new HardcoverException("Hardcover daily request budget exhausted (" + limit + " requests per UTC day)");
+                        throw HardcoverException.RateLimited("Hardcover daily request budget exhausted (" + limit + " requests per UTC day)");
                     }
 
                     // A server-directed cooldown gates every caller, including ones already
