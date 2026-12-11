@@ -20,6 +20,7 @@ using NzbDrone.Core.Download.TrackedDownloads;
 using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.Messaging.Events;
+using NzbDrone.Core.MetadataSource.Hardcover;
 using NzbDrone.Host;
 using NzbDrone.SignalR;
 using NzbDrone.Test.Common;
@@ -85,6 +86,19 @@ namespace NzbDrone.App.Test
 
             executor.Should().NotBeNull();
             executor.Should().BeAssignableTo<IExecute<RssSyncCommand>>();
+        }
+
+        [Test]
+        public void should_be_able_to_resolve_hardcover_client_with_shared_rate_limiter()
+        {
+            var client = _container.GetRequiredService<IHardcoverClient>();
+            client.Should().NotBeNull();
+
+            var limiter = _container.GetRequiredService<IHardcoverRateLimiter>();
+            var sameLimiter = _container.GetRequiredService<IHardcoverRateLimiter>();
+
+            limiter.Should().NotBeNull();
+            limiter.Should().BeSameAs(sameLimiter, "one bucket must be shared by every proxy instance");
         }
 
         [Test]

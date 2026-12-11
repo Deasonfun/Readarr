@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -22,16 +23,17 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         private const int RateLimitedStatusCode = 429;
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        private static readonly TimeSpan[] RetryDelays = { TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2) };
 
         private readonly IConfigService _configService;
         private readonly IHttpClient _httpClient;
+        private readonly IHardcoverRateLimiter _rateLimiter;
         private readonly Logger _logger;
 
-        public HardcoverClient(IConfigService configService, IHttpClient httpClient, Logger logger)
+        public HardcoverClient(IConfigService configService, IHttpClient httpClient, IHardcoverRateLimiter rateLimiter, Logger logger)
         {
             _configService = configService;
             _httpClient = httpClient;
+            _rateLimiter = rateLimiter;
             _logger = logger;
         }
 
@@ -46,17 +48,24 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var response = await SendAsync(BuildRequest(token, query, variables));
+                var response = await SendAsync(BuildRequest(token, query, variables), cancellationToken);
                 var status = (int)response.StatusCode;
 
                 if (status == RateLimitedStatusCode)
                 {
+                    // Honour what the server says: parse Retry-After / RateLimit into a
+                    // bucket-wide cooldown, then retry through the limiter (Acquire waits out
+                    // the cooldown, so every caller queues). No blind delays. MaxAttempts is
+                    // the hard ceiling on retries.
+                    var window = ParseCooldownWindowSafely(response.Headers);
+                    var horizon = _rateLimiter.EnterCooldown(window);
+
                     if (attempt >= MaxAttempts)
                     {
-                        throw new HardcoverException("Hardcover rate limited the request after " + MaxAttempts + " attempts", RateLimitedStatusCode);
+                        throw new HardcoverException("Hardcover rate limited the request after " + MaxAttempts + " attempts; retry horizon " +
+                            horizon.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC", RateLimitedStatusCode);
                     }
 
-                    await Task.Delay(RetryDelays[attempt - 1], cancellationToken);
                     continue;
                 }
 
@@ -66,6 +75,23 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 }
 
                 return ParseData<T>(response);
+            }
+        }
+
+        private TimeSpan? ParseCooldownWindowSafely(HttpHeader headers)
+        {
+            // The parser is bounds-checked, but a 429 must never escape as an unexpected
+            // arithmetic exception: a null window still puts the bucket into its default
+            // cooldown, so every caller waits instead of hammering the API.
+            try
+            {
+                return HardcoverRateLimitParser.ParseCooldownWindow(headers, _rateLimiter.UtcNow);
+            }
+            catch (Exception ex)
+            {
+                // Fixed text only: headers can carry account identifiers.
+                _logger.Debug("Hardcover rate-limit hint could not be parsed ({0}); using the default cooldown", ex.GetType().Name);
+                return null;
             }
         }
 
@@ -107,8 +133,16 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return request;
         }
 
-        private async Task<HttpResponse> SendAsync(HttpRequest request)
+        private async Task<HttpResponse> SendAsync(HttpRequest request, CancellationToken cancellationToken)
         {
+            // Every outbound GraphQL POST funnels through this single send method, so pacing
+            // here structurally covers all call paths: a page lookup during a burst queues
+            // like anything else. Acquire is deliberately outside the try below so budget
+            // and cancellation exceptions are not re-wrapped as transport failures. The
+            // caller's token is threaded through so a request blocked waiting for a token or
+            // sitting in a cooldown is cancelled promptly instead of running out the bucket.
+            _rateLimiter.Acquire(cancellationToken);
+
             try
             {
                 return await _httpClient.ExecuteAsync(request);

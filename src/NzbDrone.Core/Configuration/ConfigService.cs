@@ -271,6 +271,10 @@ namespace NzbDrone.Core.Configuration
 
         public string HardcoverApiToken => GetValue("HardcoverApiToken", string.Empty);
 
+        public int HardcoverRequestsPerMinute => GetValueInt("HardcoverRequestsPerMinute", 50);
+
+        public int HardcoverDailyRequestLimit => GetValueInt("HardcoverDailyRequestLimit", 5000);
+
         public WriteAudioTagsType WriteAudioTags
         {
             get { return GetValueEnum("WriteAudioTags", WriteAudioTagsType.No); }

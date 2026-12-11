@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Moq;
 using NLog;
@@ -23,9 +25,15 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
         private Mock<IHttpClient> _http;
         private Mock<IConfigService> _config;
+        private FakeHardcoverClock _clock;
         private List<HttpRequest> _requests;
+        private List<DateTime> _requestTimesUtc;
         private string _response;
         private HttpStatusCode _status;
+        private Queue<HttpStatusCode> _statusOverrides;
+        private string _retryAfter;
+        private string _rateLimitHeader;
+        private string _xRateLimitReset;
         private HardcoverClient _subject;
         private string _previousApiKey;
 
@@ -36,20 +44,76 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Environment.SetEnvironmentVariable(ApiKeyEnvironmentVariable, null);
 
             _requests = new List<HttpRequest>();
+            _requestTimesUtc = new List<DateTime>();
             _response = "{\"data\":{}}";
             _status = HttpStatusCode.OK;
+            _statusOverrides = null;
+            _retryAfter = null;
+            _rateLimitHeader = null;
+            _xRateLimitReset = null;
 
             _config = new Mock<IConfigService>();
             _config.Setup(c => c.HardcoverApiToken).Returns(TestToken);
+            _config.Setup(c => c.HardcoverRequestsPerMinute).Returns(50);
+            _config.Setup(c => c.HardcoverDailyRequestLimit).Returns(5000);
+
+            _clock = new FakeHardcoverClock(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            var rateLimiter = new HardcoverRateLimiter(_config.Object, _clock, LogManager.GetLogger(nameof(HardcoverClientFixture)));
 
             _http = new Mock<IHttpClient>();
             _http.Setup(h => h.ExecuteAsync(It.IsAny<HttpRequest>())).Returns<HttpRequest>(r =>
             {
                 _requests.Add(r);
-                return Task.FromResult(new HttpResponse(r, new HttpHeader(), _response, _status));
+                _requestTimesUtc.Add(_clock.UtcNow);
+
+                var status = _status;
+                if (_statusOverrides != null && _statusOverrides.Count > 0)
+                {
+                    status = _statusOverrides.Dequeue();
+                }
+
+                var headers = new HttpHeader();
+                if (_retryAfter != null)
+                {
+                    headers["Retry-After"] = _retryAfter;
+                }
+
+                if (_rateLimitHeader != null)
+                {
+                    headers["RateLimit"] = _rateLimitHeader;
+                }
+
+                if (_xRateLimitReset != null)
+                {
+                    headers["X-RateLimit-Reset"] = _xRateLimitReset;
+                }
+
+                return Task.FromResult(new HttpResponse(r, headers, _response, status));
             });
 
-            _subject = new HardcoverClient(_config.Object, _http.Object, LogManager.GetLogger(nameof(HardcoverClientFixture)));
+            _subject = new HardcoverClient(_config.Object, _http.Object, rateLimiter, LogManager.GetLogger(nameof(HardcoverClientFixture)));
+        }
+
+        private void AdvanceClockUntilCompleted(Task task)
+        {
+            // The limiter never sleeps; it blocks on bounded Monitor.Wait slices. The pump
+            // advances fake time in coarse steps and yields briefly between steps so a
+            // background task can observe the pulse and make progress.
+            var deadline = Stopwatch.StartNew();
+            while (!task.IsCompleted && deadline.ElapsedMilliseconds < 5000)
+            {
+                _clock.Advance(TimeSpan.FromSeconds(2));
+
+                try
+                {
+                    task.Wait(50);
+                }
+                catch (AggregateException)
+                {
+                    // The task faulted; the loop condition sees IsCompleted and the caller
+                    // asserts against task.Exception.
+                }
+            }
         }
 
         [TearDown]
@@ -100,23 +164,73 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
-        public async Task rate_limited_response_retries_three_times_then_throws()
+        public void rate_limited_response_retries_three_times_then_throws()
         {
             _status = (HttpStatusCode)429;
 
-            HardcoverException exception = null;
-            try
-            {
-                await _subject.ExecuteAsync<GraphQlData>(Query, null);
-                Assert.Fail("Expected a HardcoverException");
-            }
-            catch (HardcoverException ex)
-            {
-                exception = ex;
-            }
+            var task = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            AdvanceClockUntilCompleted(task);
 
-            Assert.That(_requests, Has.Count.EqualTo(3));
+            Assert.That(task.IsCompleted, Is.True, "the request must finish within the pump deadline");
+            Assert.That(task.IsFaulted, Is.True);
+
+            var exception = task.Exception?.GetBaseException() as HardcoverException;
+            Assert.That(exception, Is.Not.Null);
             Assert.That(exception.StatusCode, Is.EqualTo(429));
+            Assert.That(exception.Message, Does.Contain("retry horizon"));
+            Assert.That(_requests, Has.Count.EqualTo(3));
+        }
+
+        [Test]
+        public void rate_limited_with_retry_after_waits_out_the_window_before_retrying()
+        {
+            _statusOverrides = new Queue<HttpStatusCode>(new[] { (HttpStatusCode)429, HttpStatusCode.OK });
+            _retryAfter = "12";
+
+            var task = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            AdvanceClockUntilCompleted(task);
+
+            Assert.That(task.IsCompletedSuccessfully, Is.True, "the retry must succeed once the cooldown expires");
+            Assert.That(_requests, Has.Count.EqualTo(2));
+
+            var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
+            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(12)), "the retry must wait at least the Retry-After window");
+        }
+
+        [Test]
+        public void rate_limited_with_rate_limit_header_cooldowns_before_retrying()
+        {
+            _statusOverrides = new Queue<HttpStatusCode>(new[] { (HttpStatusCode)429, HttpStatusCode.OK });
+            _rateLimitHeader = "limit=60, remaining=0, reset=5";
+
+            var task = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            AdvanceClockUntilCompleted(task);
+
+            Assert.That(task.IsCompletedSuccessfully, Is.True);
+            Assert.That(_requests, Has.Count.EqualTo(2));
+
+            var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
+            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(5)), "the retry must honour the RateLimit reset window");
+        }
+
+        [Test]
+        public void rate_limited_with_oversized_reset_hints_cools_down_and_retries_instead_of_throwing()
+        {
+            // Epoch-scale reset hints used to overflow TimeSpan.FromSeconds inside the 429
+            // handler: no cooldown was entered, no retry happened, and a System.OverflowException
+            // escaped ExecuteAsync. The hints must be discarded and the default cooldown used.
+            _statusOverrides = new Queue<HttpStatusCode>(new[] { (HttpStatusCode)429, HttpStatusCode.OK });
+            _xRateLimitReset = "1767240000000";
+            _rateLimitHeader = "limit=60, remaining=0, reset=999999999999999999";
+
+            var task = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            AdvanceClockUntilCompleted(task);
+
+            Assert.That(task.IsCompletedSuccessfully, Is.True, "the 429 must be retried, not thrown at");
+            Assert.That(_requests, Has.Count.EqualTo(2));
+
+            var wait = _requestTimesUtc[1] - _requestTimesUtc[0];
+            Assert.That(wait, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1.2)), "a discarded hint must still engage the default cooldown");
         }
 
         [Test]
@@ -179,6 +293,68 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(exception.Message, Does.Not.Contain(TestToken));
             _http.Verify(h => h.ExecuteAsync(It.IsAny<HttpRequest>()), Times.Once());
             Assert.That(_requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void forbidden_response_throws_with_status_code_after_single_request()
+        {
+            _status = (HttpStatusCode)403;
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.StatusCode, Is.EqualTo(403));
+            Assert.That(exception.Message, Does.Not.Contain(TestToken));
+            _http.Verify(h => h.ExecuteAsync(It.IsAny<HttpRequest>()), Times.Once());
+            Assert.That(_requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task client_requests_queue_behind_the_shared_limiter()
+        {
+            // Ten requests consume the seeded burst; the eleventh must queue until the fake
+            // clock refills a token. If the send path bypassed the limiter this test would
+            // hang on the "must block" probe failing instead.
+            for (var i = 0; i < 10; i++)
+            {
+                await _subject.ExecuteAsync<GraphQlData>(Query, null);
+            }
+
+            var eleventh = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null));
+            Assert.That(eleventh.Wait(TimeSpan.FromMilliseconds(100)), Is.False, "the request must queue behind the drained bucket");
+
+            _clock.Advance(TimeSpan.FromSeconds(1.2));
+            Assert.That(eleventh.Wait(TimeSpan.FromSeconds(1)), Is.True);
+
+            Assert.That(_requests, Has.Count.EqualTo(11));
+        }
+
+        [Test]
+        public void cancellation_is_observed_while_the_request_is_queued_behind_the_limiter()
+        {
+            // Drain the seeded burst: the next request must block inside Acquire, never on
+            // the wire. If SendAsync did not thread the token through, the cancel below
+            // would leave the task parked until a token refills and this test would fail.
+            for (var i = 0; i < 10; i++)
+            {
+                _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult();
+            }
+
+            Assert.That(_requests, Has.Count.EqualTo(10));
+
+            using var cancellation = new CancellationTokenSource();
+            var queued = Task.Run(() => _subject.ExecuteAsync<GraphQlData>(Query, null, cancellation.Token));
+
+            Assert.That(queued.Wait(TimeSpan.FromMilliseconds(150)), Is.False, "the request must be queued behind the drained bucket");
+            Assert.That(_requests, Has.Count.EqualTo(10), "a queued request must not reach the wire");
+
+            cancellation.Cancel();
+
+            // AsyncWaitHandle rather than Task.Wait: Wait throws AggregateException when the
+            // task completes as canceled, which is the expected outcome here.
+            Assert.That(((IAsyncResult)queued).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(2)), Is.True, "cancellation must be observed within the limiter's bounded wait slices");
+            Assert.That(queued.IsCanceled, Is.True, "the queued request must surface cancellation");
+
+            Assert.That(_requests, Has.Count.EqualTo(10), "the cancelled request must never have been sent");
         }
 
         [Test]
