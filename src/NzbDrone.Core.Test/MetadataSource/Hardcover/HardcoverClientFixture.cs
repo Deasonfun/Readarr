@@ -424,6 +424,36 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(exception.Message, Does.Not.Contain("status"));
         }
 
+        [Test]
+        public async Task environment_token_wins_over_a_different_stored_token()
+        {
+            _config.Setup(c => c.HardcoverApiToken).Returns("ui-token");
+            Environment.SetEnvironmentVariable(ApiKeyEnvironmentVariable, "env-wins-token");
+
+            await _subject.ExecuteAsync<GraphQlData>(Query, null);
+
+            var request = _requests.Single();
+            Assert.That(request.Headers.GetValues("Authorization"), Is.EqualTo(new[] { "Bearer env-wins-token" }));
+        }
+
+        [Test]
+        public async Task token_saved_after_construction_is_used_without_rebuilding_the_client()
+        {
+            // The token is resolved per request, never captured in a field at construction: a
+            // client built while nothing was configured picks up the value saved afterwards.
+            _config.Setup(c => c.HardcoverApiToken).Returns(string.Empty);
+
+            var limiter = new HardcoverRateLimiter(_config.Object, _clock, LogManager.GetLogger(nameof(HardcoverClientFixture)));
+            var client = new HardcoverClient(_config.Object, _http.Object, limiter, LogManager.GetLogger(nameof(HardcoverClientFixture)));
+
+            _config.Setup(c => c.HardcoverApiToken).Returns("rotated-token");
+
+            await client.ExecuteAsync<GraphQlData>(Query, null);
+
+            var request = _requests.Single();
+            Assert.That(request.Headers.GetValues("Authorization"), Is.EqualTo(new[] { "Bearer rotated-token" }));
+        }
+
         private class GraphQlData
         {
             public int Id { get; set; }

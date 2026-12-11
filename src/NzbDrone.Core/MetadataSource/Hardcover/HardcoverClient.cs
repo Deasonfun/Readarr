@@ -18,7 +18,6 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
     {
         public const string Endpoint = "https://api.hardcover.app/v1/graphql";
 
-        private const string TokenEnvironmentVariable = "READARR_HARDCOVER_API_KEY";
         private const int MaxAttempts = 3;
         private const int RateLimitedStatusCode = 429;
 
@@ -62,7 +61,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
                     if (attempt >= MaxAttempts)
                     {
-                        throw new HardcoverException("Hardcover rate limited the request after " + MaxAttempts + " attempts; retry horizon " +
+                        throw HardcoverException.RateLimited("Hardcover rate limited the request after " + MaxAttempts + " attempts; retry horizon " +
                             horizon.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC", RateLimitedStatusCode);
                     }
 
@@ -98,16 +97,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
         private string ResolveToken()
         {
-            var token = _configService.HardcoverApiToken;
+            // Read on every request, never captured at construction: a token saved in the UI (or
+            // an env var change picked up by a restarted container) takes effect on the next
+            // request instead of requiring a restart.
+            var token = HardcoverTokenResolver.ResolveToken(_configService);
 
             if (string.IsNullOrWhiteSpace(token))
             {
-                token = Environment.GetEnvironmentVariable(TokenEnvironmentVariable);
-            }
-
-            if (string.IsNullOrWhiteSpace(token))
-            {
-                throw new HardcoverException("Hardcover API token is not configured; set the HardcoverApiToken application setting or the " + TokenEnvironmentVariable + " environment variable");
+                throw new HardcoverException("Hardcover API token is not configured; set the HardcoverApiToken application setting or the " + HardcoverTokenResolver.EnvironmentVariable + " environment variable");
             }
 
             return token;

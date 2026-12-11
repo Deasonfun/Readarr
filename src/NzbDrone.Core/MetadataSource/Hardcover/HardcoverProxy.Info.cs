@@ -110,7 +110,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 born_date
                 death_date";
 
-        private const string AuthorQuery = @"
+        // Shared with HardcoverConnectionTester: one capped author row is the cheapest query
+        // that proves the token works and returns a real GraphQL payload.
+        public const string AuthorQuery = @"
             query GetHardcoverAuthor($id: Int!) {
               authors(where: {id: {_eq: $id}}, limit: 1) {" + AuthorFields + @"
               }

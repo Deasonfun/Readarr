@@ -5,6 +5,7 @@ import Form from 'Components/Form/Form';
 import FormGroup from 'Components/Form/FormGroup';
 import FormInputGroup from 'Components/Form/FormInputGroup';
 import FormLabel from 'Components/Form/FormLabel';
+import SpinnerButton from 'Components/Link/SpinnerButton';
 import LoadingIndicator from 'Components/Loading/LoadingIndicator';
 import PageContent from 'Components/Page/PageContent';
 import PageContentBody from 'Components/Page/PageContentBody';
@@ -29,10 +30,17 @@ class DevelopmentSettings extends Component {
       error,
       settings,
       hasSettings,
+      isTesting,
+      testResult,
       onInputChange,
       onSavePress,
+      onTestPress,
       ...otherProps
     } = this.props;
+
+    const hardcoverApiKeyFromEnv = settings.hardcoverApiKeyFromEnv ?
+      settings.hardcoverApiKeyFromEnv.value :
+      false;
 
     return (
       <PageContent title={translate('Development')}>
@@ -74,6 +82,49 @@ class DevelopmentSettings extends Component {
                       onChange={onInputChange}
                       {...settings.metadataSource}
                     />
+                  </FormGroup>
+
+                  <FormGroup>
+                    <FormLabel>
+                      {translate('HardcoverApiKey')}
+                    </FormLabel>
+
+                    <FormInputGroup
+                      type={inputTypes.PASSWORD}
+                      name="hardcoverApiToken"
+                      helpText={translate('HardcoverApiKeyHelpText')}
+                      helpTextWarning={
+                        hardcoverApiKeyFromEnv ?
+                          translate('HardcoverApiKeyEnvHelpText') :
+                          null
+                      }
+                      autoComplete="off"
+                      onChange={onInputChange}
+                      {...settings.hardcoverApiToken}
+                      readOnly={hardcoverApiKeyFromEnv}
+                    />
+                  </FormGroup>
+
+                  <FormGroup>
+                    <FormLabel>
+                      {translate('HardcoverTestConnection')}
+                    </FormLabel>
+
+                    <div>
+                      <SpinnerButton
+                        isSpinning={isTesting}
+                        onPress={onTestPress}
+                      >
+                        {translate('Test')}
+                      </SpinnerButton>
+
+                      {
+                        testResult &&
+                          <span>
+                            {' '}{testResult.message}
+                          </span>
+                      }
+                    </div>
                   </FormGroup>
                 </FieldSet>
 
@@ -149,8 +200,11 @@ DevelopmentSettings.propTypes = {
   error: PropTypes.object,
   settings: PropTypes.object.isRequired,
   hasSettings: PropTypes.bool.isRequired,
+  isTesting: PropTypes.bool.isRequired,
+  testResult: PropTypes.object,
   onSavePress: PropTypes.func.isRequired,
-  onInputChange: PropTypes.func.isRequired
+  onInputChange: PropTypes.func.isRequired,
+  onTestPress: PropTypes.func.isRequired
 };
 
 export default DevelopmentSettings;
