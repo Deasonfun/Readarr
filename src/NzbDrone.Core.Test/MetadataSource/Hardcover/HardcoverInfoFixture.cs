@@ -565,6 +565,30 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
+        public void get_book_info_attribution_names_an_author_row_present_in_item3()
+        {
+            // Review-002 (medium): when the primary contributor has no author row and the
+            // fallback row is used for the book, Item1 must follow the fallback. RefreshBookService
+            // calls GetAuthorInfo(Item1) and would throw AuthorNotFoundException for the missing
+            // contributor; AddBookService would match AuthorMetadata to null.
+            _client.SetTable("book_detail", @"{
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [],
+  ""book_series"": [],
+  ""contributions"": [
+    { ""author_id"": 999, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": true },
+    { ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"", ""primary_override"": false }
+  ]
+}");
+            _client.SetTable("authors", AuthorJson);
+
+            var result = _subject.GetBookInfo("hc:77");
+
+            Assert.That(result.Item1, Is.EqualTo("hc:123"), "Item1 must name the fallback row, not the unresolvable contributor");
+            Assert.That(result.Item3.Select(x => x.ForeignAuthorId), Does.Contain(result.Item1), "Item1 must always appear in Item3");
+        }
+
+        [Test]
         public void get_book_info_posts_expected_variables_and_selection_set()
         {
             // Review-002 (info): the fake now records the posted variables and query text, so a

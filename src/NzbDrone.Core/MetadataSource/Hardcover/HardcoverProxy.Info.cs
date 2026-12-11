@@ -25,12 +25,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // it because contributor attribution may then be incomplete.
         private const int AuthorBatchRowLimit = 100;
 
-        // Explicit row cap for the detail/batched subqueries below (editions, book_series,
-        // contributions, batched author books). Review-003 (info): without an explicit limit a
-        // server-side default cap would drop rows silently; results that reach the cap are
-        // warned about instead, mirroring AuthorBatchRowLimit. Rows past the cap are dropped,
-        // never guessed.
-        private const int DetailRowLimit = 1000;
+        // Per-root row caps, copied from Hardcover's documented per-query caps. A larger `limit`
+        // is silently cut to the cap without an error, so the truncation guard must compare
+        // against the cap actually applied, not a single shared constant: books 1,000,
+        // editions 5,000, contributions 100, book_series 997, authors 100.
+        private const int BooksRowLimit = 1000;
+        private const int EditionsRowLimit = 5000;
+        private const int BookSeriesRowLimit = 997;
+        private const int ContributionsRowLimit = 100;
 
         // Selection sets shared by the single-book and batched author queries below. The book
         // and edition selections keep the pinned schema fields the ticket lists (the Readarr
@@ -126,7 +128,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
         private static readonly string AuthorContributionsQuery = @"
             query GetHardcoverAuthorContributions($authorId: Int!) {
-              contributions(where: {author_id: {_eq: $authorId}, contributable_type: {_eq: ""Book""}}, limit: " + DetailRowLimit + @") {" + ContributionFields + @"
+              contributions(where: {author_id: {_eq: $authorId}, contributable_type: {_eq: ""Book""}}, order_by: {contributable_id: asc}, limit: " + ContributionsRowLimit + @") {" + ContributionFields + @"
               }
             }";
 
@@ -136,11 +138,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             query GetHardcoverBookDetail($id: Int!) {
               books(where: {id: {_eq: $id}}, limit: 1) {" + BookFields + @"
               }
-              editions(where: {book_id: {_eq: $id}}, limit: " + DetailRowLimit + @") {" + EditionFields + @"
+              editions(where: {book_id: {_eq: $id}}, limit: " + EditionsRowLimit + @") {" + EditionFields + @"
               }
-              book_series(where: {book_id: {_eq: $id}}, limit: " + DetailRowLimit + @") {" + BookSeriesFields + @"
+              book_series(where: {book_id: {_eq: $id}}, order_by: {book_id: asc}, limit: " + BookSeriesRowLimit + @") {" + BookSeriesFields + @"
               }
-              contributions(where: {contributable_id: {_eq: $id}, contributable_type: {_eq: ""Book""}}, limit: " + DetailRowLimit + @") {" + ContributionFields + @"
+              contributions(where: {contributable_id: {_eq: $id}, contributable_type: {_eq: ""Book""}}, order_by: {contributable_id: asc}, limit: " + ContributionsRowLimit + @") {" + ContributionFields + @"
               }
             }";
 
@@ -148,11 +150,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // all editions and series rows batched via _in, instead of three queries per book.
         private static readonly string AuthorBooksQuery = @"
             query GetHardcoverAuthorBooks($ids: [Int!]!) {
-              books(where: {id: {_in: $ids}}, limit: " + DetailRowLimit + @") {" + BookFields + @"
+              books(where: {id: {_in: $ids}}, limit: " + BooksRowLimit + @") {" + BookFields + @"
               }
-              editions(where: {book_id: {_in: $ids}}, limit: " + DetailRowLimit + @") {" + EditionFields + @"
+              editions(where: {book_id: {_in: $ids}}, limit: " + EditionsRowLimit + @") {" + EditionFields + @"
               }
-              book_series(where: {book_id: {_in: $ids}}, limit: " + DetailRowLimit + @") {" + BookSeriesFields + @"
+              book_series(where: {book_id: {_in: $ids}}, order_by: {book_id: asc}, limit: " + BookSeriesRowLimit + @") {" + BookSeriesFields + @"
               }
             }";
 
@@ -213,11 +215,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new BookNotFoundException(id);
             }
 
-            WarnIfTruncated($"book {id}", "editions", detail?.Editions?.Count ?? 0);
-            WarnIfTruncated($"book {id}", "book_series", detail?.BookSeries?.Count ?? 0);
+            WarnIfTruncated($"book {id}", "editions", detail?.Editions?.Count ?? 0, EditionsRowLimit);
+            WarnIfTruncated($"book {id}", "book_series", detail?.BookSeries?.Count ?? 0, BookSeriesRowLimit);
 
             var contributions = detail?.Contributions ?? new List<HardcoverContribution>();
-            WarnIfTruncated($"book {id}", "contributions", contributions.Count);
+            WarnIfTruncated($"book {id}", "contributions", contributions.Count, ContributionsRowLimit);
 
             var authorIds = contributions.Select(x => x.AuthorId).Where(x => x > 0).Distinct().ToList();
 
@@ -258,15 +260,27 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 primary = authorMetadata.FirstOrDefault();
             }
 
+            // Review-002 (medium): Item1 must name the author row actually returned in Item3.
+            // Emitting the primary contributor id while Item3 held a substitute made
+            // RefreshBookService call GetAuthorInfo for an id with no row (AuthorNotFoundException,
+            // which its BookNotFoundException handler does not catch) and made AddBookService
+            // match AuthorMetadata to null.
+            var resolvedPrimaryAuthorId = ParseHardcoverAuthorId(primary.ForeignAuthorId);
+
+            if (resolvedPrimaryAuthorId != primaryAuthorId)
+            {
+                _logger.Debug("Hardcover book {0}: primary contributor hc:{1} has no author row; attributing to hc:{2}", id, primaryAuthorId, resolvedPrimaryAuthorId);
+            }
+
             var book = MapBook(bookRow, detail?.Editions);
-            MapSeriesLinks(detail?.BookSeries ?? new List<HardcoverBookSeriesResource>(), new Dictionary<int, Book> { { bookId, book } }, primaryAuthorId);
+            MapSeriesLinks(detail?.BookSeries ?? new List<HardcoverBookSeriesResource>(), new Dictionary<int, Book> { { bookId, book } }, resolvedPrimaryAuthorId);
 
             // Direct consumers dereference book.AuthorMetadata (ImportListSyncService,
             // RefreshBookService); reuse the Item3 instance so ForeignAuthorId comparisons hold.
             book.AuthorMetadata = primary;
             book.Author = new Author { Metadata = primary, CleanName = Parser.Parser.CleanAuthorName(primary.Name) };
 
-            return Tuple.Create($"hc:{primaryAuthorId}", book, authorMetadata);
+            return Tuple.Create(primary.ForeignAuthorId, book, authorMetadata);
         }
 
         private int ParseHardcoverAuthorId(string readarrId)
@@ -301,11 +315,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
         // Review-003 (info): warn when a capped query returns exactly the cap, mirroring the
         // AuthorBatchRowLimit guard; rows past the cap are dropped, never guessed.
-        private void WarnIfTruncated(string context, string root, int count)
+        private void WarnIfTruncated(string context, string root, int count, int limit)
         {
-            if (count >= DetailRowLimit)
+            if (count >= limit)
             {
-                _logger.Warn("Hardcover {0}: {1} query returned {2} rows (row limit {3}); results may be truncated", context, root, count, DetailRowLimit);
+                _logger.Warn("Hardcover {0}: {1} query returned {2} rows (row limit {3}); results may be truncated", context, root, count, limit);
             }
         }
 
@@ -319,7 +333,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             var contributionsData = _client.ExecuteAsync<HardcoverContributionList>(AuthorContributionsQuery, new { authorId = authorId }).GetAwaiter().GetResult();
             var contributions = contributionsData?.Contributions ?? new List<HardcoverContribution>();
-            WarnIfTruncated($"author {authorId}", "contributions", contributions.Count);
+            WarnIfTruncated($"author {authorId}", "contributions", contributions.Count, ContributionsRowLimit);
 
             // Review-003 (high): contributable_type names the kind of the contribution target
             // ("Book" or "Edition"), never the contributor's role -- the previous "Author" filter
@@ -343,9 +357,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             var detail = _client.ExecuteAsync<HardcoverDetailData>(AuthorBooksQuery, new { ids = bookIds }).GetAwaiter().GetResult();
             var bookRows = detail?.Books ?? new List<HardcoverBookResource>();
 
-            WarnIfTruncated($"author {authorId}", "books", bookRows.Count);
-            WarnIfTruncated($"author {authorId}", "editions", detail?.Editions?.Count ?? 0);
-            WarnIfTruncated($"author {authorId}", "book_series", detail?.BookSeries?.Count ?? 0);
+            WarnIfTruncated($"author {authorId}", "books", bookRows.Count, BooksRowLimit);
+            WarnIfTruncated($"author {authorId}", "editions", detail?.Editions?.Count ?? 0, EditionsRowLimit);
+            WarnIfTruncated($"author {authorId}", "book_series", detail?.BookSeries?.Count ?? 0, BookSeriesRowLimit);
 
             if (!bookRows.Any())
             {
