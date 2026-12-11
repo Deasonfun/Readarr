@@ -441,9 +441,14 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         {
             // Item1 must be an author foreign id; a book with no contributions cannot satisfy
             // the tuple contract, and BookNotFoundException is the failure both callers handle.
+            //
+            // H-078: one edition row (same shape as the no-editions test's positive control)
+            // so execution passes the editions guard and dies at the contributions guard this
+            // test names; with "editions": [] the editions guard threw first (review-002
+            // Mutation A: deleting the contributions guard left the suite green).
             _client.SetTable("book_detail", @"{
-  ""books"": [{ ""id"": 77, ""title"": ""Dune"" }],
-  ""editions"": [],
+  ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
+  ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
   ""book_series"": [],
   ""contributions"": []
 }");
