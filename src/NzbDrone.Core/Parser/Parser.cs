@@ -210,6 +210,7 @@ namespace NzbDrone.Core.Parser
         private static readonly Regex CommonWordRegex = new Regex(@"\b(a|an|the|and|or|of)\b\s?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex SpecialEpisodeWordRegex = new Regex(@"\b(part|special|edition|christmas)\b\s?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex DuplicateSpacesRegex = new Regex(@"\s{2,}", RegexOptions.Compiled);
+        private static readonly Regex DashRegex = new Regex(@"[\u2010-\u2015\u2212]", RegexOptions.Compiled);
 
         private static readonly Regex RequestInfoRegex = new Regex(@"\[.+?\]", RegexOptions.Compiled);
 
@@ -330,7 +331,7 @@ namespace NzbDrone.Core.Parser
             return null;
         }
 
-        public static ParsedBookInfo ParseBookTitleWithSearchCriteria(string title, Author author, List<Book> books)
+        public static ParsedBookInfo ParseBookTitleWithSearchCriteria(string title, Author author, List<Book> books, bool allowCriteriaAuthor = false)
         {
             try
             {
@@ -355,12 +356,19 @@ namespace NzbDrone.Core.Parser
 
                 simpleTitle = CleanTorrentSuffixRegex.Replace(simpleTitle);
 
-                var bestBook = books
-                    .OrderByDescending(x => simpleTitle.FuzzyMatch(x.Editions.Value.Single(x => x.Monitored).Title, wordDelimiters: WordDelimiters))
-                    .First()
-                    .Editions.Value
-                    .Single(x => x.Monitored);
+                // Peers separate author and title with anything from a double space to an en dash.
+                simpleTitle = NormalizeSeparators(simpleTitle);
 
+                var bestBook = books
+                    .OrderByDescending(x => simpleTitle.FuzzyMatch(CriteriaBookTitle(x), wordDelimiters: WordDelimiters))
+                    .FirstOrDefault();
+
+                if (bestBook == null)
+                {
+                    return null;
+                }
+
+                var bestBookTitle = CriteriaBookTitle(bestBook);
                 var foundAuthor = GetTitleFuzzy(simpleTitle, authorName, out var remainder);
 
                 if (foundAuthor == null)
@@ -368,11 +376,31 @@ namespace NzbDrone.Core.Parser
                     foundAuthor = GetTitleFuzzy(simpleTitle, authorName.ToLastFirst(), out remainder);
                 }
 
-                var foundBook = GetTitleFuzzy(remainder, bestBook.Title, out _);
+                var foundBook = GetTitleFuzzy(remainder, bestBookTitle, out _);
 
                 if (foundBook == null)
                 {
-                    foundBook = GetTitleFuzzy(remainder, bestBook.Title.SplitBookTitle(authorName).Item1, out _);
+                    foundBook = GetTitleFuzzy(remainder, bestBookTitle.SplitBookTitle(authorName).Item1, out _);
+                }
+
+                // A peer may spell the author without separators ("FranzKafka"), so return the
+                // requested author name for consistent downstream author mapping.
+                if (allowCriteriaAuthor && foundAuthor != null && CompactAuthorName(foundAuthor) == CompactAuthorName(authorName))
+                {
+                    foundAuthor = authorName;
+                }
+
+                if (foundBook != null && foundAuthor == null && allowCriteriaAuthor)
+                {
+                    // Some peers name an audiobook folder after the book only (or separate author and
+                    // title in a way the fuzzy matcher cannot split). The requested book is present in
+                    // the release title, so the author comes from the search criteria.
+                    Logger.Debug("Using search criteria author '{0}' for '{1}'", authorName, title);
+
+                    foundAuthor = authorName;
+
+                    // Use the criteria title so the release maps back to the requested book exactly.
+                    foundBook = bestBook.Title;
                 }
 
                 Logger.Trace($"Found {foundAuthor} - {foundBook} with fuzzy parser");
@@ -439,6 +467,48 @@ namespace NzbDrone.Core.Parser
             }
 
             return null;
+        }
+
+        // A book can have no monitored edition, or several. The request still names the book, so use
+        // its title rather than failing every release for it with an exception.
+        private static string CriteriaBookTitle(Book book)
+        {
+            var editions = book?.Editions?.Value;
+
+            if (editions != null && editions.Count > 0)
+            {
+                var edition = editions.FirstOrDefault(e => e.Monitored) ?? editions.First();
+
+                if (!edition.Title.IsNullOrWhiteSpace())
+                {
+                    return edition.Title;
+                }
+            }
+
+            return book?.Title;
+        }
+
+        private static string CompactAuthorName(string value)
+        {
+            if (value.IsNullOrWhiteSpace())
+            {
+                return string.Empty;
+            }
+
+            return new string(value.Where(c => char.IsLetterOrDigit(c)).ToArray()).ToLowerInvariant();
+        }
+
+        private static string NormalizeSeparators(string title)
+        {
+            if (title.IsNullOrWhiteSpace())
+            {
+                return title;
+            }
+
+            title = DashRegex.Replace(title, "-");
+            title = DuplicateSpacesRegex.Replace(title, " ");
+
+            return title.Trim();
         }
 
         public static ParsedBookInfo ParseBookTitle(string title)

@@ -22,6 +22,13 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
         [TestCase("The Stranger", "Albert Camus", "The Stranger - Harlan Coben [EPUB]", false)]
         [TestCase("1984", "George Orwell", "George Orwell - 1984 [EPUB]", true)]
         [TestCase("Été", "Albert Camus", "Albert Camus - Ete [EPUB]", true)]
+        [TestCase("The Castle", "Franz Kafka", "The Castle {Allan Corduner} [MP3]", true)]
+        [TestCase("The Castle", "Franz Kafka", "The Castle (Unabridged) [M4B]", true)]
+        [TestCase("The Castle", "Franz Kafka", "Franz Kafka  The Castle [MP3]", true)]
+        [TestCase("The Castle", "Franz Kafka", "FranzKafka The Castle [MP3]", true)]
+        [TestCase("The Castle", "Franz Kafka", "The Castle (1926) Audiobook [MP3]", true)]
+        [TestCase("The Castle", "Franz Kafka", "Tangerine Dream - Franz Kafka The Castle (2013) [FLAC]", false)]
+        [TestCase("The Castle", "Franz Kafka", "Kafka, Franz - The Trial [MP3]", false)]
         public void should_require_a_confident_title_not_just_series_text(string requested, string author, string release, bool accepted)
         {
             var subject = new SlskdBookTitleSpecification();

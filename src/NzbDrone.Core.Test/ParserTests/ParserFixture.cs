@@ -245,6 +245,95 @@ namespace NzbDrone.Core.Test.ParserTests
             parseResult.BookTitle.Should().Be(expectedBook);
         }
 
+        [TestCase("Franz Kafka  The Castle [MP3]")]
+        [TestCase("Franz Kafka - The Castle [MP3]")]
+        [TestCase("Franz Kafka \u2013 The Castle [MP3]")]
+        [TestCase("Franz Kafka The Castle [MP3]")]
+        [TestCase("FranzKafka The Castle [MP3]")]
+        public void should_parse_book_title_by_search_criteria_with_irregular_separators(string releaseTitle)
+        {
+            GivenSearchCriteria("Franz Kafka", "The Castle");
+
+            // Soulseek searches allow the criteria author to fill gaps in the release name.
+            var parseResult = Parser.Parser.ParseBookTitleWithSearchCriteria(releaseTitle, _author, _books, true);
+
+            parseResult.Should().NotBeNull();
+            parseResult.AuthorName.Should().Be("Franz Kafka");
+            parseResult.BookTitle.Should().Be("The Castle");
+            parseResult.Quality.Should().NotBeNull();
+        }
+
+        [TestCase("Franz Kafka  The Castle [MP3]")]
+        [TestCase("Franz Kafka - The Castle [MP3]")]
+        [TestCase("Franz Kafka \u2013 The Castle [MP3]")]
+        public void should_parse_book_title_with_irregular_separators_without_criteria_author(string releaseTitle)
+        {
+            GivenSearchCriteria("Franz Kafka", "The Castle");
+            var parseResult = Parser.Parser.ParseBookTitleWithSearchCriteria(releaseTitle, _author, _books);
+
+            parseResult.Should().NotBeNull();
+            parseResult.AuthorName.Should().Be("Franz Kafka");
+            parseResult.BookTitle.Should().Be("The Castle");
+        }
+
+        [TestCase("The Castle {Allan Corduner} [MP3]")]
+        [TestCase("The Castle (1926) [M4B]")]
+        [TestCase("The Castle [MP3]")]
+        public void should_take_author_from_search_criteria_for_title_only_release(string releaseTitle)
+        {
+            GivenSearchCriteria("Franz Kafka", "The Castle");
+            var parseResult = Parser.Parser.ParseBookTitleWithSearchCriteria(releaseTitle, _author, _books, true);
+
+            parseResult.Should().NotBeNull();
+            parseResult.AuthorName.Should().Be("Franz Kafka");
+            parseResult.BookTitle.Should().Be("The Castle");
+            parseResult.Quality.Should().NotBeNull();
+        }
+
+        [TestCase("The Castle {Allan Corduner} [MP3]")]
+        [TestCase("The Castle (1926) [M4B]")]
+        public void should_not_take_author_from_search_criteria_unless_allowed(string releaseTitle)
+        {
+            GivenSearchCriteria("Franz Kafka", "The Castle");
+            var parseResult = Parser.Parser.ParseBookTitleWithSearchCriteria(releaseTitle, _author, _books);
+
+            parseResult.Should().BeNull();
+        }
+
+        [Test]
+        public void should_not_match_a_different_book_with_search_criteria_author()
+        {
+            GivenSearchCriteria("Franz Kafka", "The Trial");
+            var parseResult = Parser.Parser.ParseBookTitleWithSearchCriteria("The Castle {Allan Corduner} [MP3]", _author, _books, true);
+
+            parseResult.Should().BeNull();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void should_parse_book_with_unmonitored_or_repeated_editions(bool monitored)
+        {
+            var author = new Author { Name = "Franz Kafka" };
+            var books = new List<Book>
+            {
+                new Book
+                {
+                    Title = "The Castle",
+                    Editions = new List<Edition>
+                    {
+                        new Edition { Title = "The Castle", Monitored = monitored },
+                        new Edition { Title = "The Castle (1926)", Monitored = monitored }
+                    }
+                }
+            };
+
+            var parseResult = Parser.Parser.ParseBookTitleWithSearchCriteria("Franz Kafka  The Castle [MP3]", author, books, true);
+
+            parseResult.Should().NotBeNull();
+            parseResult.AuthorName.Should().Be("Franz Kafka");
+            parseResult.BookTitle.Should().Be("The Castle");
+        }
+
         [TestCase("Ed Sheeran", "I See Fire", "Ed Sheeran I See Fire[Mimp3.eu].mp3 FLAC")]
         [TestCase("Ed Sheeran", "Divide", "Ed Sheeran   ? Divide FLAC")]
         [TestCase("Ed Sheeran", "+", "Ed Sheeran + FLAC")]
