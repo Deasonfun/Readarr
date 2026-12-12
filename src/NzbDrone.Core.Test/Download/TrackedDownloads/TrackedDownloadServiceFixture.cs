@@ -248,5 +248,119 @@ namespace NzbDrone.Core.Test.Download.TrackedDownloads
             trackedDownloads.Should().HaveCount(1);
             trackedDownloads.First().RemoteBook.Should().BeNull();
         }
+
+        [Test]
+        public void should_resolve_author_and_book_from_grab_history_when_release_title_has_no_author()
+        {
+            // slskd releases are often named after the book alone ("The Castle [M4B]"),
+            // with no author in the title. The association must come from the grab history,
+            // otherwise the queue filter hides the item while it is downloading.
+            Mocker.GetMock<IHistoryService>()
+                .Setup(s => s.FindByDownloadId(It.Is<string>(sr => sr == "9f488779")))
+                .Returns(new List<EntityHistory>()
+                {
+                    new EntityHistory()
+                    {
+                        DownloadId = "9f488779",
+                        EventType = EntityHistoryEventType.Grabbed,
+                        SourceTitle = "The Castle [M4B]",
+                        AuthorId = 5,
+                        BookId = 4,
+                        Author = new Author { Id = 5, Name = "Franz Kafka" },
+                        Book = new Book { Id = 4, Title = "The Castle" }
+                    }
+                });
+
+            var remoteBook = new RemoteBook
+            {
+                Author = new Author { Id = 5 },
+                Books = new List<Book> { new Book { Id = 4 } },
+                ParsedBookInfo = new ParsedBookInfo
+                {
+                    BookTitle = "The Castle",
+                    AuthorName = "Franz Kafka"
+                }
+            };
+
+            Mocker.GetMock<IParsingService>()
+                .Setup(s => s.Map(It.Is<ParsedBookInfo>(i => i.BookTitle == "The Castle" && i.AuthorName == "Franz Kafka"), It.IsAny<int>(), It.IsAny<IEnumerable<int>>()))
+                .Returns(remoteBook);
+
+            var client = new DownloadClientDefinition
+            {
+                Id = 1,
+                Protocol = DownloadProtocol.Soulseek
+            };
+
+            var item = new DownloadClientItem
+            {
+                Title = "The Castle [M4B]",
+                DownloadId = "9f488779",
+                DownloadClientInfo = new DownloadClientItemClientInfo
+                {
+                    Protocol = client.Protocol,
+                    Id = client.Id,
+                    Name = client.Name
+                }
+            };
+
+            var trackedDownload = Subject.TrackDownload(client, item);
+
+            trackedDownload.Should().NotBeNull();
+            trackedDownload.RemoteBook.Should().NotBeNull();
+            trackedDownload.RemoteBook.Author.Should().NotBeNull();
+            trackedDownload.RemoteBook.Author.Id.Should().Be(5);
+            trackedDownload.RemoteBook.Books.First().Id.Should().Be(4);
+        }
+
+        [Test]
+        public void should_resolve_author_and_book_when_release_title_contains_author()
+        {
+            // slskd releases that do name the author keep resolving through the
+            // regular parse path, independent of the grab history.
+            Mocker.GetMock<IHistoryService>()
+                .Setup(s => s.FindByDownloadId(It.IsAny<string>()))
+                .Returns(new List<EntityHistory>());
+
+            var remoteBook = new RemoteBook
+            {
+                Author = new Author { Id = 5 },
+                Books = new List<Book> { new Book { Id = 4 } },
+                ParsedBookInfo = new ParsedBookInfo
+                {
+                    BookTitle = "The Castle",
+                    AuthorName = "Franz Kafka"
+                }
+            };
+
+            Mocker.GetMock<IParsingService>()
+                .Setup(s => s.Map(It.Is<ParsedBookInfo>(i => i.BookTitle == "The Castle" && i.AuthorName == "Franz Kafka"), null))
+                .Returns(remoteBook);
+
+            var client = new DownloadClientDefinition
+            {
+                Id = 1,
+                Protocol = DownloadProtocol.Soulseek
+            };
+
+            var item = new DownloadClientItem
+            {
+                Title = "Franz Kafka - The Castle [FLAC]",
+                DownloadId = "35239",
+                DownloadClientInfo = new DownloadClientItemClientInfo
+                {
+                    Protocol = client.Protocol,
+                    Id = client.Id,
+                    Name = client.Name
+                }
+            };
+
+            var trackedDownload = Subject.TrackDownload(client, item);
+
+            trackedDownload.Should().NotBeNull();
+            trackedDownload.RemoteBook.Should().NotBeNull();
+            trackedDownload.RemoteBook.Author.Should().NotBeNull();
+            trackedDownload.RemoteBook.Author.Id.Should().Be(5);
+        }
     }
 }

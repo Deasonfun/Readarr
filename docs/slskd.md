@@ -37,6 +37,11 @@ Readarr only monitors/removes its own jobs and transfers. It does not invoke sls
 
 Keep the slskd API private, use HTTPS across untrusted networks, and use a minimally privileged key. Download only material you have permission to obtain.
 
+## Queue visibility
+
+- Grabs started from a known book stay associated with that book and author even when the peer's release title does not contain the author name (for example `The Castle [M4B]`). The association is taken from the grab's recorded book, not re-parsed from the release title, so the download is visible on the Queue page while it transfers.
+- Items that genuinely cannot be attributed — no grab record and a title that cannot be parsed — are not returned by `GET /api/v1/queue` with default parameters. They can still be surfaced with `includeUnknownAuthorItems=true`; on the Queue page this is the **Show Unknown Author Items** toggle, which is enabled by default.
+
 ## Limits and troubleshooting
 
 - A successful connection test verifies API authentication, not a Soulseek network search. An offline slskd instance can pass this test while searches fail.

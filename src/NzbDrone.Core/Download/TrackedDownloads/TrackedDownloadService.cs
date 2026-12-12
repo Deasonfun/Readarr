@@ -10,6 +10,7 @@ using NzbDrone.Core.Books.Events;
 using NzbDrone.Core.CustomFormats;
 using NzbDrone.Core.Download.History;
 using NzbDrone.Core.History;
+using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Messaging.Events;
 using NzbDrone.Core.Parser;
 using NzbDrone.Core.Parser.Model;
@@ -178,10 +179,18 @@ namespace NzbDrone.Core.Download.TrackedDownloads
                         }
                         else
                         {
+                            // Soulseek peers routinely name a release after the book alone
+                            // ("The Castle [M4B]"), so allow the criteria author recorded at
+                            // grab time to resolve the association. Without it such items stay
+                            // unattributed and the queue filter hides them. Mirrors the
+                            // Soulseek-only criteria-author allowance in DownloadDecisionMaker.
+                            var allowCriteriaAuthor = trackedDownload.Protocol == DownloadProtocol.Soulseek;
+
                             parsedBookInfo =
                                 Parser.Parser.ParseBookTitleWithSearchCriteria(firstHistoryItem.SourceTitle,
                                     historyAuthor,
-                                    historyBooks);
+                                    historyBooks,
+                                    allowCriteriaAuthor);
 
                             if (parsedBookInfo != null)
                             {
