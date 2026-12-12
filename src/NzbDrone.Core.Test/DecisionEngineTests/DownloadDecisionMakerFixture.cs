@@ -8,6 +8,7 @@ using NzbDrone.Core.Books;
 using NzbDrone.Core.Datastore;
 using NzbDrone.Core.DecisionEngine;
 using NzbDrone.Core.DecisionEngine.Specifications;
+using NzbDrone.Core.Indexers;
 using NzbDrone.Core.IndexerSearch.Definitions;
 using NzbDrone.Core.Parser;
 using NzbDrone.Core.Parser.Model;
@@ -296,6 +297,77 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
             var approvedDecisions = decisions.Where(v => v.Approved).ToList();
 
             approvedDecisions.Count.Should().Be(1);
+        }
+
+        [Test]
+        public void should_use_search_criteria_author_for_soulseek_title_only_folder()
+        {
+            GivenSpecifications(_pass1);
+            _pass1.Setup(c => c.IsSatisfiedBy(It.IsAny<RemoteBook>(), It.IsAny<SearchCriteriaBase>())).Returns(Decision.Accept);
+
+            var author = Builder<Author>.CreateNew().With(v => v.Name, "Franz Kafka").Build();
+            var book = Builder<Book>.CreateNew().With(v => v.Title, "The Castle").Build();
+            book.Editions = new List<Edition> { new Edition { Title = "The Castle", Monitored = true } };
+
+            var reports = new List<ReleaseInfo>
+            {
+                new ReleaseInfo
+                {
+                    Title = "The Castle {Allan Corduner} [MP3]",
+                    DownloadProtocol = DownloadProtocol.Soulseek
+                }
+            };
+
+            ParsedBookInfo parsed = null;
+
+            Mocker.GetMock<IParsingService>()
+                  .Setup(c => c.Map(It.IsAny<ParsedBookInfo>(), It.IsAny<SearchCriteriaBase>()))
+                  .Callback<ParsedBookInfo, SearchCriteriaBase>((p, c) => parsed = p)
+                  .Returns(_remoteBook);
+
+            var decisions = Subject.GetSearchDecision(reports, new BookSearchCriteria
+            {
+                Author = author,
+                BookTitle = "The Castle",
+                Books = new List<Book> { book }
+            }).ToList();
+
+            decisions.Should().HaveCount(1);
+            decisions.First().Approved.Should().BeTrue();
+            decisions.First().Rejections.Should().NotContain(r => r.Reason.Contains("Unable to parse release"));
+            parsed.Should().NotBeNull();
+            parsed.AuthorName.Should().Be("Franz Kafka");
+            parsed.BookTitle.Should().Be("The Castle");
+        }
+
+        [Test]
+        public void should_still_reject_unparsable_title_only_release_for_other_protocols()
+        {
+            GivenSpecifications(_pass1);
+
+            var author = Builder<Author>.CreateNew().With(v => v.Name, "Franz Kafka").Build();
+            var book = Builder<Book>.CreateNew().With(v => v.Title, "The Castle").Build();
+            book.Editions = new List<Edition> { new Edition { Title = "The Castle", Monitored = true } };
+
+            var reports = new List<ReleaseInfo>
+            {
+                new ReleaseInfo
+                {
+                    Title = "The Castle {Allan Corduner} [MP3]",
+                    DownloadProtocol = DownloadProtocol.Usenet
+                }
+            };
+
+            var decisions = Subject.GetSearchDecision(reports, new BookSearchCriteria
+            {
+                Author = author,
+                BookTitle = "The Castle",
+                Books = new List<Book> { book }
+            }).ToList();
+
+            decisions.Should().HaveCount(1);
+            decisions.First().Approved.Should().BeFalse();
+            decisions.First().Rejections.Should().Contain(r => r.Reason == "Unable to parse release");
         }
 
         [Test]

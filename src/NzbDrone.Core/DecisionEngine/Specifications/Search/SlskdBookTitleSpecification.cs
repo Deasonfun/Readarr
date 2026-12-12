@@ -14,6 +14,9 @@ namespace NzbDrone.Core.DecisionEngine.Specifications.Search
     // result remains visible in interactive search for deliberate manual review.
     public class SlskdBookTitleSpecification : IDecisionEngineSpecification
     {
+        // Audiobook packaging words that peers append to a folder name without changing the title.
+        private static readonly Regex AudiobookMarkerRegex = new Regex(@"\b(?:unabridged|abridged|audiobooks?|audio\s+books?)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         public SpecificationPriority Priority => SpecificationPriority.Default;
         public RejectionType Type => RejectionType.Permanent;
 
@@ -51,10 +54,27 @@ namespace NzbDrone.Core.DecisionEngine.Specifications.Search
                 return Decision.Accept();
             }
 
+            // Separator noise ("FranzKafka The Castle", "Franz Kafka  The Castle") defeats the
+            // space-delimited strip above; compare again ignoring separators entirely.
+            if (!string.IsNullOrWhiteSpace(expected) && SeparatorsRemoved(title) == SeparatorsRemoved(expected))
+            {
+                return Decision.Accept();
+            }
+
+            foreach (var name in new[] { author, reversedAuthor }.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct())
+            {
+                if (SeparatorsRemoved(title) == SeparatorsRemoved(name) + SeparatorsRemoved(expected))
+                {
+                    return Decision.Accept();
+                }
+            }
+
             return Decision.Reject("Soulseek release title cannot be confidently matched to the requested book; series labels alone are not a title match");
         }
 
         private static string WithoutArticle(string value) => Regex.Replace(value, @"^(?:the|an|a)\s+", string.Empty);
+
+        private static string SeparatorsRemoved(string value) => value.Replace(" ", string.Empty);
 
         private static string Normalize(string value)
         {
@@ -63,8 +83,9 @@ namespace NzbDrone.Core.DecisionEngine.Specifications.Search
                 return string.Empty;
             }
 
-            // Exclude series/volume descriptors and format tags before comparison.
-            value = Regex.Replace(value, @"\[[^\]]*\]|\([^)]*\)", " ");
+            // Exclude series/volume descriptors, narrator braces and format tags before comparison.
+            value = Regex.Replace(value, @"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}", " ");
+            value = AudiobookMarkerRegex.Replace(value, " ");
             value = new string(value.Normalize(NormalizationForm.FormD)
                 .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
             return Regex.Replace(value.ToLowerInvariant(), @"[^\p{L}\p{Nd}]+", " ").Trim();

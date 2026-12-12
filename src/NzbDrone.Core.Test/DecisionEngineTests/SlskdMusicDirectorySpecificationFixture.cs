@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using NUnit.Framework;
+using NzbDrone.Core.Books;
 using NzbDrone.Core.DecisionEngine.Specifications.Search;
 using NzbDrone.Core.Indexers;
 using NzbDrone.Core.Parser.Model;
@@ -44,6 +45,44 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
                 }
             };
             Assert.That(new SlskdMusicDirectorySpecification().IsSatisfiedBy(remote, null).Accepted, Is.True);
+        }
+
+        [TestCase("Music/Franz Kafka/The Castle/Chapter 03.mp3", true)]
+        [TestCase("Music/Franz Kafka/The Castle/01 - Chapter 03.mp3", true)]
+        [TestCase("Music/Franz Kafka/The Castle/Part 2.mp3", true)]
+        [TestCase("Music/Franz Kafka/The Castle/The Castle {Allan Corduner}.mp3", true)]
+        [TestCase("Music/Franz Kafka/The Castle/The Castle {Allan Corduner}/01.mp3", true)]
+        [TestCase("Music/Franz Kafka/The Castle/The Castle (Unabridged)/01 - Opening.mp3", true)]
+        [TestCase("Music/Franz Kafka/The Castle/The Castle.m4b", true)]
+        [TestCase("Music/Franz Kafka/The Castle/The Castle.m4a", false)]
+        [TestCase("Music/Franz Kafka/The Castle/The Castle {Allan Corduner}.m4a", true)]
+        [TestCase(@"music\Tangerine Dream\2013 - Franz Kafka - The Castle (Eastgate 065CD, Germany)\01 - Approaching Snowy Village.m4a", false)]
+        [TestCase(@"Albums\Tangerine Dream\2013 - Franz Kafka The Castle\Tangerine Dream - 2013 - Franz Kafka The Castle - 1-01 - Approaching Snowy Village.m4a", false)]
+        [TestCase(@"shared2\Tangerine Dream\Albums\2013 - Franz Kafka - The Castle (Eastgate 065CD, Germany)\02 - Odd Welcome.m4a", false)]
+        [TestCase("Music/Artist/The Castle/Chapter 03.mp3", false)]
+        [TestCase("Music/Franz Kafka/The Castle/01 - The Castle.mp3", false)]
+        [TestCase("music/Tangerine Dream/Franz Kafka - The Castle (2013)/01 - Approaching Snowy Village.flac", false)]
+        [TestCase("music/Tangerine Dream/Franz Kafka - The Castle (2013)/01 - Approaching Snowy Village.mp3", false)]
+        [TestCase("Music/Tangerine Dream/Franz Kafka - The Castle (2013)/02 - The Castle.mp3", false)]
+        [TestCase("music/Tangerine Dream/Franz Kafka - The Castle (2013)/CD1/01.mp3", false)]
+        [TestCase("Music/Franz Kafka/The Castle {Deluxe Edition}/track.mp3", false)]
+        public void should_accept_positive_audiobook_evidence_in_music_folders(string filename, bool accepted)
+        {
+            var release = new ReleaseInfo
+            {
+                Title = "Franz Kafka - The Castle (2013) [FLAC]",
+                DownloadProtocol = DownloadProtocol.Soulseek,
+                Soulseek = new SoulseekRelease { Files = new List<SlskdFile> { new SlskdFile { Filename = filename } } }
+            };
+
+            var remoteBook = new RemoteBook
+            {
+                Release = release,
+                ParsedBookInfo = new ParsedBookInfo { AuthorName = "Franz Kafka", BookTitle = "The Castle" },
+                Author = new Author { Name = "Franz Kafka" }
+            };
+
+            Assert.That(new SlskdMusicDirectorySpecification().IsSatisfiedBy(remoteBook, null).Accepted, Is.EqualTo(accepted));
         }
     }
 }

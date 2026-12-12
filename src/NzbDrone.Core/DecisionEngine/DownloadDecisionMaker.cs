@@ -8,6 +8,7 @@ using NzbDrone.Common.Serializer;
 using NzbDrone.Core.CustomFormats;
 using NzbDrone.Core.DecisionEngine.Specifications;
 using NzbDrone.Core.Download.Aggregation;
+using NzbDrone.Core.Indexers;
 using NzbDrone.Core.IndexerSearch.Definitions;
 using NzbDrone.Core.Parser;
 using NzbDrone.Core.Parser.Model;
@@ -81,7 +82,8 @@ namespace NzbDrone.Core.DecisionEngine
                         {
                             parsedBookInfo = Parser.Parser.ParseBookTitleWithSearchCriteria(report.Title,
                                                                                               searchCriteria.Author,
-                                                                                              searchCriteria.Books);
+                                                                                              searchCriteria.Books,
+                                                                                              AllowsCriteriaAuthor(report));
                         }
                         else
                         {
@@ -103,7 +105,8 @@ namespace NzbDrone.Core.DecisionEngine
                             _logger.Debug("Author/Book null for {0}, reparsing with search criteria", report.Title);
                             var parsedBookInfoWithCriteria = Parser.Parser.ParseBookTitleWithSearchCriteria(report.Title,
                                                                                                                 searchCriteria.Author,
-                                                                                                                searchCriteria.Books);
+                                                                                                                searchCriteria.Books,
+                                                                                                                AllowsCriteriaAuthor(report));
 
                             if (parsedBookInfoWithCriteria != null && parsedBookInfoWithCriteria.AuthorName.IsNotNullOrWhiteSpace())
                             {
@@ -147,28 +150,6 @@ namespace NzbDrone.Core.DecisionEngine
 
                             remoteBook.DownloadAllowed = remoteBook.Books.Any();
                             decision = GetDecisionForReport(remoteBook, searchCriteria);
-                        }
-                    }
-
-                    if (searchCriteria != null)
-                    {
-                        if (parsedBookInfo == null)
-                        {
-                            parsedBookInfo = new ParsedBookInfo
-                            {
-                                Quality = QualityParser.ParseQuality(report.Title, null, report.Categories)
-                            };
-                        }
-
-                        if (parsedBookInfo.AuthorName.IsNullOrWhiteSpace())
-                        {
-                            var remoteBook = new RemoteBook
-                            {
-                                Release = report,
-                                ParsedBookInfo = parsedBookInfo
-                            };
-
-                            decision = new DownloadDecision(remoteBook, new Rejection("Unable to parse release"));
                         }
                     }
 
@@ -257,6 +238,14 @@ namespace NzbDrone.Core.DecisionEngine
             }
 
             return new DownloadDecision(remoteBook, reasons.ToArray());
+        }
+
+        // Soulseek peers routinely share audiobook folders named after the book alone, so the author
+        // has to come from the search criteria for that protocol. Other indexers keep the strict
+        // "release name must name the author" behaviour.
+        private static bool AllowsCriteriaAuthor(ReleaseInfo release)
+        {
+            return release != null && release.DownloadProtocol == DownloadProtocol.Soulseek;
         }
 
         private Rejection EvaluateSpec(IDecisionEngineSpecification spec, RemoteBook remoteBook, SearchCriteriaBase searchCriteriaBase = null)
