@@ -292,8 +292,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void fixture_never_sleeps_and_completes_quickly()
         {
-            // Safety net for the "under two seconds" acceptance criterion: a fresh limiter
-            // plus one blocked-then-released acquisition stays far below the budget.
+            // Safety net for the two-second test budget: a fresh limiter plus one
+            // fake-clock blocked-then-released acquisition stays far below the budget.
             var stopwatch = Stopwatch.StartNew();
             var limiter = CreateLimiter();
 
