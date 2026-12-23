@@ -35,9 +35,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         private const int ContributionsRowLimit = 100;
 
         // Selection sets shared by the single-book and batched author queries below. The book
-        // and edition selections keep the pinned schema fields the ticket lists (the Readarr
-        // Book model has no matching members for several of them yet); the author selection is
-        // trimmed to the fields MapAuthorMetadata actually maps.
+        // and edition selections keep the full pinned schema field sets (the Readarr Book model
+        // has no matching members for several of them yet); the author selection is trimmed to
+        // the fields MapAuthorMetadata actually maps.
         private const string BookFields = @"
                 id
                 title
@@ -93,10 +93,10 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                   author_id
                 }";
 
-        // Review-003 (critical): the pinned SDL's contributions type has no book_id column -- the
-        // author/book link is polymorphic: contributable_id (the target's id) plus
-        // contributable_type (the target kind, "Book" or "Edition"). primary_override is the only
-        // role signal upstream exposes and drives ResolvePrimaryAuthorId below.
+        // The pinned SDL's contributions type has no book_id column -- the author/book link is
+        // polymorphic: contributable_id (the target's id) plus contributable_type (the target
+        // kind, "Book" or "Edition"). primary_override is the only role signal upstream exposes
+        // and drives ResolvePrimaryAuthorId below.
         private const string ContributionFields = @"
                 author_id
                 contributable_id
@@ -168,8 +168,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             _logger = LogManager.GetCurrentClassLogger();
         }
 
-        // Review-002 (low): useCache gates only the author-row fetch below; the contributions
-        // and batched book queries in MapAuthorBooks always run.
+        // useCache gates only the author-row fetch below; the contributions and batched book
+        // queries in MapAuthorBooks always run.
         public Author GetAuthorInfo(string readarrId, bool useCache = true)
         {
             var authorId = ParseHardcoverAuthorId(readarrId);
@@ -215,12 +215,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 throw new BookNotFoundException(id);
             }
 
-            // Review-003 (medium): every consumer dereferences Editions.Value.Single(x => x.Monitored),
-            // so a book whose editions root returns no rows cannot be represented safely. Fail the
-            // same way the discovery path does (H-077) instead of persisting an edition-less book
-            // that later throws "Sequence contains no elements" during cover refresh.
-            // Review-001 (info): checked here, before the contributor round-trip -- editions arrive
-            // in this same detail response, so an edition-less book costs no second query.
+            // Every consumer dereferences Editions.Value.Single(x => x.Monitored), so a book whose
+            // editions root returns no rows cannot be represented safely. Fail at the provider
+            // boundary, matching the discovery path, instead of persisting an edition-less book
+            // that later throws "Sequence contains no elements" during cover refresh. Checked here,
+            // before the contributor round-trip: editions arrive in this same detail response, so
+            // an edition-less book costs no second query.
             if (detail?.Editions == null || !detail.Editions.Any())
             {
                 _logger.Debug("Hardcover book {0} returned no editions; cannot represent it safely", id);
@@ -256,9 +256,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             if (authorMetadata.Count == 0)
             {
-                // Review-002 (low): deleted/merged upstream authors or ids beyond the batch
-                // limit leave no author row. Item1/Item3 need an author, and both callers
-                // handle BookNotFoundException; an InvalidOperationException here would not.
+                // Deleted/merged upstream authors or ids beyond the batch limit leave no author
+                // row. Item1/Item3 need an author, and both callers handle BookNotFoundException;
+                // an InvalidOperationException here would go unhandled.
                 _logger.Debug("Hardcover book {0}: no contributor returned an author row; cannot attribute an author", id);
                 throw new BookNotFoundException(id);
             }
@@ -272,11 +272,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 primary = authorMetadata.FirstOrDefault();
             }
 
-            // Review-002 (medium): Item1 must name the author row actually returned in Item3.
-            // Emitting the primary contributor id while Item3 held a substitute made
-            // RefreshBookService call GetAuthorInfo for an id with no row (AuthorNotFoundException,
-            // which its BookNotFoundException handler does not catch) and made AddBookService
-            // match AuthorMetadata to null.
+            // Item1 must name the author row actually returned in Item3. Emitting an unresolvable
+            // primary contributor id while Item3 holds a substitute would make RefreshBookService
+            // call GetAuthorInfo for an id with no row (AuthorNotFoundException, which its
+            // BookNotFoundException handler does not catch) and make AddBookService match
+            // AuthorMetadata to null.
             var resolvedPrimaryAuthorId = ParseHardcoverAuthorId(primary.ForeignAuthorId);
 
             if (resolvedPrimaryAuthorId != primaryAuthorId)
@@ -320,14 +320,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             throw new BookNotFoundException(readarrId);
         }
 
-        // Review-003 (low): Books.TitleSlug, Editions.TitleSlug and AuthorMetadata slugs carry
-        // unique indexes, and the retired BookInfo proxy seeded them with a bare foreign id.
-        // Hardcover ids are small integers that can equal a Goodreads numeric id in a mixed-source
-        // library, so slugs are namespaced "hc-{id}" -- a deliberate deviation from the reference.
+        // Books.TitleSlug, Editions.TitleSlug and AuthorMetadata slugs carry unique indexes, and
+        // the retired BookInfo proxy seeded them with a bare foreign id. Hardcover ids are small
+        // integers that can equal a Goodreads numeric id in a mixed-source library, so slugs are
+        // namespaced "hc-{id}" to avoid collisions.
         private static string NamespacedSlug(int id) => $"hc-{id}";
 
-        // Review-003 (info): warn when a capped query returns exactly the cap, mirroring the
-        // AuthorBatchRowLimit guard; rows past the cap are dropped, never guessed.
+        // Warn when a capped query returns at least the cap, mirroring the AuthorBatchRowLimit
+        // guard; rows past the cap are dropped, never guessed.
         private void WarnIfTruncated(string context, string root, int count, int limit)
         {
             if (count >= limit)
@@ -348,12 +348,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             var contributions = contributionsData?.Contributions ?? new List<HardcoverContribution>();
             WarnIfTruncated($"author {authorId}", "contributions", contributions.Count, ContributionsRowLimit);
 
-            // Review-003 (high): contributable_type names the kind of the contribution target
-            // ("Book" or "Edition"), never the contributor's role -- the previous "Author" filter
-            // matched nothing and emptied Author.Books for every author. Role discrimination
-            // (illustrator, translator) is deliberately not attempted: the pinned schema exposes
-            // only an opaque contributor_role_id with no role vocabulary, so every Book-targeted
-            // credit of the author is listed. Item3 in GetBookInfo stays role-agnostic.
+            // contributable_type names the kind of the contribution target ("Book" or "Edition"),
+            // never the contributor's role, so filtering on "Book" selects book-level credits.
+            // Role discrimination (illustrator, translator) is deliberately not attempted here:
+            // the pinned schema exposes only an opaque contributor_role_id with no role vocabulary,
+            // so every Book-targeted credit of the author is listed. Item3 in GetBookInfo stays
+            // role-agnostic.
             var bookIds = contributions
                 .Where(x => string.Equals(x.ContributableType, "Book", StringComparison.OrdinalIgnoreCase))
                 .Select(x => x.ContributableId)
@@ -463,9 +463,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             if (entry.ExpiresUtc <= DateTime.UtcNow)
             {
-                // Review-002 (low): drop expired entries instead of retaining them for the
-                // lifetime of the process. The key-value overload removes only the entry we
-                // actually observed, so a concurrent refresh is not evicted.
+                // Drop expired entries instead of retaining them for the lifetime of the process.
+                // The key-value overload removes only the entry we actually observed, so a
+                // concurrent refresh is not evicted.
                 _authorCache.TryRemove(new KeyValuePair<int, CachedAuthorRow>(authorId, entry));
                 return false;
             }
@@ -524,12 +524,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return metadata;
         }
 
-        // Documented primary-contributor rule for the tuple's Item1 and for SeriesBookLink.IsPrimary:
+        // Primary-contributor rule for the tuple's Item1 and for SeriesBookLink.IsPrimary:
         // prefer a contribution carrying primary_override (the only role signal the pinned schema
         // exposes), in response order; otherwise the first contribution with a positive author id.
-        // Item3 stays role-agnostic and keeps every contributor. Review-003 (high): the previous
-        // preference for contributable_type == "Author" was dead code -- contributable_type names
-        // the target kind (Book/Edition), never a role.
+        // Item3 stays role-agnostic and keeps every contributor. contributable_type names the
+        // target kind ("Book" or "Edition"), never a contributor role.
         private static int ResolvePrimaryAuthorId(List<HardcoverContribution> contributions)
         {
             var primary = contributions.FirstOrDefault(x => x.PrimaryOverride == true && x.AuthorId > 0)
@@ -556,7 +555,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 ReleaseDate = row.ReleaseDate,
 
                 // books.rating is nullable upstream (unrated books); coalesce here so one
-                // null cannot fail the whole batched payload (review-002 high).
+                // null cannot fail the whole batched payload.
                 Ratings = new Ratings
                 {
                     Votes = row.RatingsCount,
@@ -666,16 +665,14 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     Series = series,
                     Position = row.Position?.ToString(CultureInfo.InvariantCulture),
 
-                    // Review-003 (low): SeriesPosition stayed 0 for every link, so series ordering
-                    // fell back to insertion order. Readarr sorts on this int; round the fractional
-                    // upstream position the same way the reference implementation does.
-                    // Review-001 (low): SeriesPosition is a non-nullable int, so rounding has two
-                    // known consequences -- fractional positions tie after rounding (2.1 and 2.4
-                    // both become 2; ties break by insertion order), and a null upstream position
-                    // becomes 0, which OrderBy(SeriesPosition).First() sorts ahead of real
-                    // positions (FileNameBuilder, EbookTagService, CalibreProxy). A 0 here means
-                    // "rounded or missing", not a reliable first-in-series marker; the exact
-                    // fractional value remains available on the Position string above.
+                    // Readarr sorts series links on this non-nullable int, so round the fractional
+                    // upstream position away from zero. Rounding has two known consequences:
+                    // fractional positions tie after rounding (2.1 and 2.4 both become 2; ties
+                    // break by insertion order), and a null upstream position becomes 0, which
+                    // OrderBy(SeriesPosition).First() sorts ahead of real positions
+                    // (FileNameBuilder, EbookTagService, CalibreProxy). A 0 here means "rounded
+                    // or missing", not a reliable first-in-series marker; the exact fractional
+                    // value remains available on the Position string above.
                     SeriesPosition = (int)Math.Round(row.Position ?? 0d, MidpointRounding.AwayFromZero),
                     IsPrimary = row.Series.AuthorId.GetValueOrDefault() <= 0 || row.Series.AuthorId == primaryAuthorId
                 };
@@ -702,10 +699,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 ReleaseDate = row.ReleaseDate,
                 Format = row.EditionFormat.IsNotNullOrWhiteSpace() ? row.EditionFormat : row.PhysicalFormat,
 
-                // Review-003 (high): the book description lives on Edition.Overview in Readarr --
-                // Book has no Overview member -- and BookInfoProxy maps books.description onto
-                // every edition. Leaving it unmapped emptied the description in the book detail,
-                // search and calendar surfaces. Missing upstream stays null; never substitute.
+                // The book description lives on Edition.Overview in Readarr (Book has no Overview
+                // member), so map books.description onto every edition for the book detail, search
+                // and calendar surfaces. Missing upstream stays null; never substitute.
                 Overview = bookDescription,
                 Monitored = isMonitored
             };
@@ -786,8 +782,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             [JsonPropertyName("title")]
             public string Title { get; set; }
 
-            // Review-003 (high): the field was selected in BookFields but had no model member,
-            // so STJson dropped it silently and every edition shipped with an empty Overview.
+            // Selected in BookFields and copied onto Edition.Overview for every edition.
             [JsonPropertyName("description")]
             public string Description { get; set; }
 
@@ -902,16 +897,15 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             [JsonPropertyName("author_id")]
             public int AuthorId { get; set; }
 
-            // Review-003 (critical): contributable_id is the polymorphic link column (the book or
-            // edition id); the pinned SDL's contributions type has no book_id column.
+            // Polymorphic link column (the book or edition id); the pinned SDL's contributions
+            // type has no book_id column.
             [JsonPropertyName("contributable_id")]
             public int ContributableId { get; set; }
 
             [JsonPropertyName("contributable_type")]
             public string ContributableType { get; set; }
 
-            // Review-003 (high): primary_override is the only role signal upstream exposes; it
-            // drives ResolvePrimaryAuthorId.
+            // Primary contributor flag exposed upstream; drives ResolvePrimaryAuthorId.
             [JsonPropertyName("primary_override")]
             public bool? PrimaryOverride { get; set; }
         }

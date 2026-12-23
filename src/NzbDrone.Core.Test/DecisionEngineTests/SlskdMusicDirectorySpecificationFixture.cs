@@ -68,7 +68,7 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
         [TestCase("Music/Franz Kafka/The Castle {Deluxe Edition}/track.mp3", false)]
 
         // A narrator tag is often on the album folder while the leaf folder is a disc. Every
-        // path segment must be scanned, not just the leaf (F1).
+        // path segment must be scanned, not just the leaf.
         [TestCase("Music/Franz Kafka/The Castle {Allan Corduner}/Disc 1/01.mp3", true)]
         [TestCase("Music/Franz Kafka/The Castle {Allan Corduner}/Disc 1/Disc 2/01.mp3", true)]
         [TestCase("Music/Franz Kafka/The Castle {Allan Corduner}/CD1/01.mp3", true)]
@@ -102,10 +102,9 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
             Assert.That(new SlskdMusicDirectorySpecification().IsSatisfiedBy(remoteBook, null).Accepted, Is.EqualTo(accepted));
         }
 
-        // The acceptance criteria name a brace tag on the file itself
-        // (".../01 - The Castle {Vinyl}.mp3"): the file-name half of the tag scan must reject
-        // packaging vocabulary just like a folder does, and a cued credit must survive any case
-        // and any number of narrators.
+        // Brace tags on the file name itself (e.g. ".../01 - The Castle {Vinyl}.mp3") follow the
+        // same rules as folder tags: packaging vocabulary must be rejected, and a cued narrator
+        // credit must survive any case and any number of narrators.
         [TestCase("Music/Tangerine Dream/Franz Kafka - The Castle/01 - The Castle {Vinyl}.mp3", false)]
         [TestCase("Music/Tangerine Dream/Franz Kafka - The Castle/01 - The Castle {Live}.mp3", false)]
         [TestCase("Music/Tangerine Dream/Franz Kafka - The Castle/01 - The Castle {Box Set}.mp3", false)]
@@ -133,7 +132,6 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
 
         // An explicit "Read by / Narrated by / Narrator:" cue is a declaration by the release, so
         // it is accepted regardless of case, particles, role annotations or several narrators.
-        // These all regressed to false at 570706294 and were true at the parent commit.
         [TestCase("Music/Franz Kafka/The Castle {Read by allan corduner}/01.mp3", true)]
         [TestCase("Music/Franz Kafka/The Castle {Read by David de Vries}/01.mp3", true)]
         [TestCase("Music/Franz Kafka/The Castle {David de Vries}/01.mp3", true)]
@@ -163,8 +161,8 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
         }
 
         // Scanning every segment must not let share-root / genre / library decoration stand in for
-        // narration: above the album folder only an explicitly cued tag counts. All of these were
-        // accepted at 570706294 and are pure music trees.
+        // narration: above the album folder only an explicitly cued tag counts. Pure music trees
+        // with uncued ancestor tags must be rejected.
         [TestCase("Music/{Various Artists}/Tangerine Dream/Franz Kafka - The Castle (2013)/01.mp3", false)]
         [TestCase("Music/{My Music}/Tangerine Dream/Franz Kafka - The Castle (2013)/01.mp3", false)]
         [TestCase("Music/{To Sort}/Tangerine Dream/Franz Kafka - The Castle (2013)/01.mp3", false)]
@@ -193,9 +191,9 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
             Assert.That(new SlskdMusicDirectorySpecification().IsSatisfiedBy(remoteBook, null).Accepted, Is.EqualTo(accepted));
         }
 
-        // H-086: a bare narrator tag is trusted whenever no non-container folder exists beneath
-        // it. Packaging shapes beyond a plain "Disc N" — "of N" totals, "N-M" ranges, spelled
-        // ordinals, format/quality folders, grouping folders — no longer demote the tagged album
+        // A bare narrator tag is trusted whenever no non-container folder exists beneath it.
+        // Packaging shapes beyond a plain "Disc N" — "of N" totals, "N-M" ranges, spelled
+        // ordinals, format/quality folders, grouping folders — do not demote the tagged album
         // folder into the cue-only ancestor zone.
         [TestCase("Music/Franz Kafka/The Castle {Allan Corduner}/Disc 1 of 2/01.mp3", true)]
         [TestCase("Music/Franz Kafka/The Castle {Allan Corduner}/Disc 1-2/01.mp3", true)]
@@ -230,10 +228,10 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
             Assert.That(new SlskdMusicDirectorySpecification().IsSatisfiedBy(remoteBook, null).Accepted, Is.EqualTo(accepted));
         }
 
-        // H-086: "Performed by" is music-credit wording for the artist-album relationship, not a
-        // narrator cue, and a cued tag no longer bypasses the packaging denylist — the credited
-        // name has to survive the same gates as a bare name. Genuine audiobook cues still work
-        // anywhere, including under packaging folders.
+        // "Performed by" is music-credit wording for the artist-album relationship, not a narrator
+        // cue, and a cued tag does not bypass the packaging denylist — the credited name has to
+        // survive the same gates as a bare name. Genuine audiobook cues still work anywhere,
+        // including under packaging folders.
         [TestCase("Music/{Performed by Tangerine Dream}/Tangerine Dream/Franz Kafka - The Castle (2013)/01.mp3", false)]
         [TestCase("Music/Tangerine Dream/{Performed by Tangerine Dream}/Franz Kafka - The Castle (2013)/01.mp3", false)]
         [TestCase("Music/Franz Kafka/The Castle {Performed by Tangerine Dream}/01.mp3", false)]
@@ -262,8 +260,8 @@ namespace NzbDrone.Core.Test.DecisionEngineTests
             Assert.That(new SlskdMusicDirectorySpecification().IsSatisfiedBy(remoteBook, null).Accepted, Is.EqualTo(accepted));
         }
 
-        // Packaging/edition vocabulary of the same shape as a two- or three-word name. Every one
-        // of these was accepted as narrator evidence at 570706294 and must be rejected.
+        // Packaging/edition vocabulary of the same shape as a two- or three-word name must be
+        // rejected as narrator evidence.
         [TestCase("{Box Set}")]
         [TestCase("{US Import}")]
         [TestCase("{Japan Press}")]

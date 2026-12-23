@@ -103,9 +103,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(result.Metadata.Value.Images[0].CoverType, Is.EqualTo(MediaCoverTypes.Poster));
             Assert.That(result.CleanName, Is.Not.Null.And.Not.Empty);
 
-            // Regression (review-001 critical): MetadataProfileService.FilterBooks dereferences
-            // input.Books.Value and input.Series.Value on every author refresh; both must be
-            // populated, never null.
+            // MetadataProfileService.FilterBooks dereferences input.Books.Value and
+            // input.Series.Value on every author refresh; both must be populated, never null.
             Assert.That(result.Books.Value, Is.Not.Null);
             Assert.That(result.Books.Value, Has.Count.EqualTo(1));
 
@@ -248,9 +247,9 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var result = _subject.GetBookInfo("hc:77");
 
-            // Regression (review-001 high): Item1 is the primary contributor's foreign author id,
-            // not the book id. RefreshBookService passes Item1 to GetAuthorInfo and AddBookService
-            // matches Item3 on Item1.
+            // Item1 is the primary contributor's foreign author id, not the book id.
+            // RefreshBookService passes Item1 to GetAuthorInfo and AddBookService matches Item3
+            // on Item1.
             Assert.That(result.Item1, Is.EqualTo("hc:123"));
 
             var book = result.Item2;
@@ -276,9 +275,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(paperback.Images, Has.Count.EqualTo(1));
             Assert.That(paperback.Images[0].CoverType, Is.EqualTo(MediaCoverTypes.Cover));
 
-            // Review-003 (high): description was selected but never modelled, so Overview was empty
-            // on every edition and the detail/search surfaces showed no blurb. Readarr keeps the
-            // blurb on Edition, not Book, so it must be copied onto every edition.
+            // Readarr keeps the book blurb on Edition.Overview, not Book, so books.description
+            // must be copied onto every edition for the detail and search surfaces.
             Assert.That(paperback.Overview, Is.EqualTo("Paul Atreides and the desert planet Arrakis."));
 
             var ebook = book.Editions.Value.Single(x => x.ForeignEditionId == "hc:2");
@@ -289,11 +287,10 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             var link = book.SeriesLinks.Value[0];
             Assert.That(link.Position, Is.EqualTo("2.5"));
 
-            // Review-003 (low): SeriesPosition stayed 0, so series ordering fell back to insertion order.
+            // SeriesPosition rounds the upstream fractional position so series ordering works.
             Assert.That(link.SeriesPosition, Is.EqualTo(3));
 
-            // Regression (review-001 medium): IsPrimary must be set, or SkipSeriesSecondary
-            // profiles drop every series book.
+            // IsPrimary must be set, or SkipSeriesSecondary profiles drop every series book.
             Assert.That(link.IsPrimary, Is.True);
 
             Assert.That(link.Series.Value.ForeignSeriesId, Is.EqualTo("hc:5"));
@@ -307,8 +304,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(result.Item3[0].Name, Is.EqualTo("Frank Herbert"));
             Assert.That(result.Item3[0].Overview, Is.EqualTo("Author of Dune."));
 
-            // Regression (review-001 medium): consumers dereference book.AuthorMetadata directly;
-            // it must be the same instance that appears in Item3.
+            // Consumers dereference book.AuthorMetadata directly; it must be the same instance
+            // that appears in Item3.
             Assert.That(book.AuthorMetadata.Value, Is.SameAs(result.Item3[0]));
             Assert.That(book.Author.Value.Metadata.Value, Is.SameAs(result.Item3[0]));
 
@@ -336,8 +333,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var result = _subject.GetBookInfo("hc:77");
 
-            // Documented primary-contributor rule: primary_override wins over response order
-            // (the override row is second); review-003 high made the preference live again.
+            // Primary-contributor rule: primary_override wins over response order (the override
+            // row is listed second).
             Assert.That(result.Item1, Is.EqualTo("hc:123"));
             Assert.That(result.Item3, Has.Count.EqualTo(2));
             Assert.That(result.Item3.Any(x => x.ForeignAuthorId == result.Item1), Is.True);
@@ -347,8 +344,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_book_info_monitors_exactly_one_edition_when_default_ebook_edition_id_is_null()
         {
-            // Regression (review-001 high): default_ebook_edition_id is nullable; consumers use
-            // .Single(x => x.Monitored), so a fallback must guarantee exactly one monitored edition.
+            // default_ebook_edition_id is nullable; consumers use .Single(x => x.Monitored), so a
+            // fallback must guarantee exactly one monitored edition.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"" }],
   ""editions"": [
@@ -441,11 +438,9 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         {
             // Item1 must be an author foreign id; a book with no contributions cannot satisfy
             // the tuple contract, and BookNotFoundException is the failure both callers handle.
-            //
-            // H-078: one edition row (same shape as the no-editions test's positive control)
-            // so execution passes the editions guard and dies at the contributions guard this
-            // test names; with "editions": [] the editions guard threw first (review-002
-            // Mutation A: deleting the contributions guard left the suite green).
+            // Include one edition row so execution passes the editions guard and reaches the
+            // contributions guard under test; with an empty editions list the editions guard
+            // would throw first.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
@@ -473,12 +468,11 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_author_info_with_only_edition_typed_contribution_has_no_books()
         {
-            // Review-003 (high): contributable_type names the target kind (Book/Edition), not the
-            // contributor's role. Only Book-targeted contributions feed Author.Books; an
-            // Edition-targeted credit must not pick up the book, and the batched book query must
-            // not be issued at all. Role discrimination (illustrator/translator credits) is
-            // deliberately not attempted: the pinned schema exposes no role vocabulary, only an
-            // opaque contributor_role_id.
+            // contributable_type names the target kind (Book/Edition), not the contributor's role.
+            // Only Book-targeted contributions feed Author.Books; an Edition-targeted credit must
+            // not pick up the book, and the batched book query must not be issued at all. Role
+            // discrimination (illustrator/translator credits) is deliberately not attempted: the
+            // pinned schema exposes no role vocabulary, only an opaque contributor_role_id.
             _client.SetTable("authors", AuthorJson);
             _client.SetTable("author_contributions", @"{
   ""contributions"": [{ ""author_id"": 123, ""contributable_id"": 88, ""contributable_type"": ""Edition"" }]
@@ -503,8 +497,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_author_info_with_null_book_rating_maps_without_throwing()
         {
-            // Review-002 (high): books.rating is nullable upstream. One unrated book must not
-            // fail the whole batched author payload; it maps to a zero rating.
+            // books.rating is nullable upstream. One unrated book must not fail the whole batched
+            // author payload; it maps to a zero rating.
             _client.SetTable("authors", AuthorJson);
             _client.SetTable("author_contributions", @"{
   ""contributions"": [
@@ -540,8 +534,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_book_info_with_null_series_author_id_treats_link_as_primary()
         {
-            // Review-002 (high): series.author_id is nullable. A null must not fail the payload;
-            // an unattributed series keeps its links primary (the documented tie-break).
+            // series.author_id is nullable. A null must not fail the payload; an unattributed
+            // series keeps its links primary.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune Ebook"", ""edition_format"": ""Ebook"", ""users_count"": 10 }],
@@ -565,9 +559,9 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_book_info_with_unresolvable_contributors_throws_book_not_found()
         {
-            // Review-002 (low): contributions exist but no author row resolves (deleted/merged
-            // upstream, or ids beyond the batch limit). The tuple contract needs an author; the
-            // old code threw InvalidOperationException from .First(), which callers do not catch.
+            // Contributions exist but no author row resolves (deleted/merged upstream, or ids
+            // beyond the batch limit). The tuple contract needs an author, so this must throw
+            // BookNotFoundException rather than InvalidOperationException, which callers do not catch.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
@@ -582,16 +576,14 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_book_info_throws_when_the_book_has_no_editions()
         {
-            // Review-003 (medium): consumers call Editions.Value.Single(x => x.Monitored), which
-            // throws "Sequence contains no elements" on a book with no editions during cover
-            // refresh. Reject it at the provider boundary, as the discovery path already does.
+            // Consumers call Editions.Value.Single(x => x.Monitored), which throws "Sequence
+            // contains no elements" on a book with no editions during cover refresh. Reject it at
+            // the provider boundary, matching the discovery path.
             //
-            // Review-001 (medium): the payload carries a resolvable contributor (hc:123 in
-            // AuthorJson) so execution passes the contribution checks and actually reaches the
-            // editions guard. With "contributions": [] the old payload threw earlier at the
-            // no-contributions check and still passed after the guard was deleted. The positive
-            // control below flips only the edition count, proving the throw is caused by the
-            // empty editions root and not by the contributor data.
+            // The payload carries a resolvable contributor (hc:123 in AuthorJson) so execution
+            // passes the contribution checks and actually reaches the editions guard. The positive
+            // control below flips only the edition count, proving the throw is caused by the empty
+            // editions root and not by the contributor data.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""description"": ""x"", ""default_ebook_edition_id"": null }],
   ""editions"": [],
@@ -618,10 +610,10 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_book_info_attribution_names_an_author_row_present_in_item3()
         {
-            // Review-002 (medium): when the primary contributor has no author row and the
-            // fallback row is used for the book, Item1 must follow the fallback. RefreshBookService
-            // calls GetAuthorInfo(Item1) and would throw AuthorNotFoundException for the missing
-            // contributor; AddBookService would match AuthorMetadata to null.
+            // When the primary contributor has no author row and the fallback row is used for the
+            // book, Item1 must follow the fallback. RefreshBookService calls GetAuthorInfo(Item1)
+            // and would throw AuthorNotFoundException for the missing contributor; AddBookService
+            // would match AuthorMetadata to null.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
@@ -642,9 +634,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         [Test]
         public void get_book_info_posts_expected_variables_and_selection_set()
         {
-            // Review-002 (info): the fake now records the posted variables and query text, so a
-            // renamed variable or a dropped selection-set field fails here instead of silently
-            // returning canned data.
+            // The fake records the posted variables and query text, so a renamed variable or a
+            // dropped selection-set field fails here instead of silently returning canned data.
             _client.SetTable("book_detail", @"{
   ""books"": [{ ""id"": 77, ""title"": ""Dune"", ""default_ebook_edition_id"": 1 }],
   ""editions"": [{ ""id"": 1, ""book_id"": 77, ""title"": ""Dune"", ""edition_format"": ""Ebook"" }],
@@ -659,17 +650,17 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_client.VariableJson[0], Does.Contain("\"id\":77"));
             Assert.That(_client.VariableJson[1], Does.Contain("\"ids\":[123]"));
 
-            // Selection-set drift guard: fields the mapping and the review fixes depend on.
+            // Selection-set drift guard: fields the mapping depends on.
             Assert.That(_client.Calls[0], Does.Contain("rating"));
             Assert.That(_client.Calls[0], Does.Contain("ratings_count"));
             Assert.That(_client.Calls[0], Does.Contain("default_ebook_edition_id"));
             Assert.That(_client.Calls[0], Does.Contain("contributable_type"));
             Assert.That(_client.Calls[1], Does.Contain("name_personal"));
 
-            // Review-003 (critical/medium): the contributions root must use the polymorphic link
-            // shape from the pinned SDL -- contributable_id selected, contributable_type "Book"
-            // filter, and no book_id anywhere on the block (contributions has no book_id column).
-            // A whole-document Contains check cannot see that, so extract the root block.
+            // The contributions root must use the polymorphic link shape from the pinned SDL --
+            // contributable_id selected, contributable_type "Book" filter, and no book_id anywhere
+            // on the block (contributions has no book_id column). A whole-document Contains check
+            // cannot distinguish roots, so extract the root block.
             var contributionsRoot = RootBlockOf(_client.Calls[0], "contributions");
             Assert.That(contributionsRoot, Does.Contain("contributable_id"));
             Assert.That(contributionsRoot, Does.Not.Contain("book_id"));
@@ -696,8 +687,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_client.VariableJson[2], Does.Contain("\"ids\":[77]"));
 
             // The contributions query must carry the polymorphic link shape plus the
-            // contributable_type "Book" target filter (review-003 critical/high): book_id is not
-            // a contributions column, and Author.Books filters on Book-targeted contributions.
+            // contributable_type "Book" target filter: book_id is not a contributions column, and
+            // Author.Books filters on Book-targeted contributions.
             var contributionsRoot = RootBlockOf(_client.Calls[1], "contributions");
             Assert.That(contributionsRoot, Does.Contain("author_id: {_eq: $authorId}"));
             Assert.That(contributionsRoot, Does.Contain("contributable_id"));
@@ -712,8 +703,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
         // Extracts one GraphQL root block "name(where: {...}) { ... }" with balanced-bracket
         // matching, so a test can assert the shape of a single root instead of the whole
-        // multi-root document (review-003 medium: a whole-document Contains check cannot see a
-        // schema-invalid field on one root while another root legitimately uses that field).
+        // multi-root document: a whole-document Contains check cannot see a schema-invalid field
+        // on one root while another root legitimately uses that field.
         private static string RootBlockOf(string query, string root)
         {
             var marker = root + "(where:";
@@ -772,8 +763,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             public List<string> Calls { get; } = new List<string>();
             public List<string> Operations { get; } = new List<string>();
 
-            // Review-002 (info): record the serialized posted variables so tests can assert the
-            // $id/$authorId/$ids payloads, not just which operation ran.
+            // Record the serialized posted variables so tests can assert the $id/$authorId/$ids
+            // payloads, not just which operation ran.
             public List<string> VariableJson { get; } = new List<string>();
 
             public void SetTable(string table, string dataJson)

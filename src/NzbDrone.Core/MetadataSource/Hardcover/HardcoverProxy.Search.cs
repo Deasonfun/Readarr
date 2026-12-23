@@ -8,11 +8,11 @@ using NzbDrone.Core.Books;
 
 namespace NzbDrone.Core.MetadataSource.Hardcover
 {
-    // Discovery surface (ticket 2 of 4 in the native Hardcover chain): the search methods that
-    // turn Hardcover hits into Readarr model objects. Ticket 4 bound this class to the five
-    // NzbDrone.Core.MetadataSource provider interfaces (IProvideAuthorInfo, IProvideBookInfo,
-    // ISearchForNewBook, ISearchForNewAuthor, ISearchForNewEntity) on the HardcoverProxy.Info.cs
-    // declaration; the container auto-registers concrete classes by the interfaces they implement.
+    // Discovery surface: the search methods that turn Hardcover hits into Readarr model objects.
+    // The HardcoverProxy.Info.cs partial declares the five NzbDrone.Core.MetadataSource provider
+    // interfaces (IProvideAuthorInfo, IProvideBookInfo, ISearchForNewBook, ISearchForNewAuthor,
+    // ISearchForNewEntity), and the container auto-registers concrete classes by the interfaces
+    // they implement.
     //
     // Shared mapping helpers (MapBook, MapEdition, MapAuthorMetadata, GetAuthorRows,
     // ResolvePrimaryAuthorId), the selection-set constants and the response resource classes all
@@ -20,7 +20,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
     // discovery-only helpers and the search/mapping response shapes below.
     public partial class HardcoverProxy
     {
-        // Discovery search page size, fixed by the ticket.
+        // Discovery search page size (number of ids returned per search request).
         private const int SearchPerPage = 10;
 
         // Full-text search returns only ids (results is jsonb and is deliberately not parsed);
@@ -46,8 +46,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // book_id column: a contribution points at the entity it was contributed to via
         // contributable_type/contributable_id (with a `book` relationship), and carries the
         // contributor's role in contributor_role { name } plus the explicit primary_override flag.
-        // Defined here (not Info.cs's ContributionFields) so discovery is decoupled from the
-        // H-073 detail path, which selects the same columns for its own (blocked) rework.
+        // Defined here (not Info.cs's ContributionFields) so discovery remains decoupled from the
+        // detail path's selection set.
         private const string DiscoveryContributionFields = @"
                 author_id
                 contributable_id
@@ -371,7 +371,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         }
 
         // Hardcover stores ISBNs without separators, so strip hyphens/whitespace before querying;
-        // '978-0-441-01359-3' must match the same edition as '9780441013593' (review F7).
+        // '978-0-441-01359-3' must match the same edition as '9780441013593'.
         private static string NormaliseIsbn(string isbn)
         {
             if (isbn == null)
@@ -458,7 +458,8 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         // Discovery-specific contribution shape. The schema's contributions table keys the entity a
         // contribution was made to via contributable_type/contributable_id (there is no book_id
         // column) and carries the contributor's role plus the explicit primary_override flag. Kept
-        // separate from Info.cs's HardcoverContribution so discovery is decoupled from H-073.
+        // separate from Info.cs's HardcoverContribution so discovery remains decoupled from the
+        // detail path.
         public class HardcoverSearchContribution
         {
             [JsonPropertyName("author_id")]

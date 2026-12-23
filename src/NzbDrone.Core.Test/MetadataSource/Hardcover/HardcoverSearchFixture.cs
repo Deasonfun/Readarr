@@ -534,6 +534,28 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(contributionsIndex, Is.GreaterThan(0));
             Assert.That(authorIndex, Is.GreaterThan(contributionsIndex));
             Assert.That(hydrateQuery.Substring(authorIndex), Does.Contain("name_personal"));
+
+            var booksIndex = hydrateQuery.IndexOf("books(where: {id: {_in: $ids}})", StringComparison.Ordinal);
+            Assert.That(booksIndex, Is.GreaterThan(0));
+
+            var booksBlock = ExtractFieldBraceBlock(hydrateQuery, "books(where: {id: {_in: $ids}})", booksIndex);
+            Assert.That(booksBlock, Is.Not.Null);
+            Assert.That(booksBlock, Does.Contain("editions {"));
+            Assert.That(booksBlock, Does.Contain("contributions {"));
+
+            var contributionsBlock = ExtractFieldBraceBlock(booksBlock, "contributions", 0);
+            Assert.That(contributionsBlock, Is.Not.Null);
+            Assert.That(contributionsBlock, Does.Contain("contributable_id"));
+            Assert.That(contributionsBlock, Does.Contain("author_id"));
+            Assert.That(contributionsBlock, Does.Contain("primary_override"));
+            Assert.That(contributionsBlock, Does.Contain("contributor_role"));
+            Assert.That(contributionsBlock, Does.Contain("author {"));
+
+            var authorBlock = ExtractFieldBraceBlock(contributionsBlock, "author", 0);
+            Assert.That(authorBlock, Is.Not.Null);
+            Assert.That(authorBlock, Does.Match(@"\bid\b"));
+            Assert.That(authorBlock, Does.Match(@"\bname\b"));
+            Assert.That(authorBlock, Does.Match(@"\bname_personal\b"));
         }
 
         [Test]
@@ -749,6 +771,266 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             return rootFields;
         }
 
+        // Returns the inner contents of a named field's "{ ... }" selection block at the current
+        // brace level starting at startIndex, respecting string literals and optional "(...)"
+        // argument lists. Returns null if no matching field block is found.
+        private static string ExtractFieldBraceBlock(string query, string fieldName, int startIndex = 0)
+        {
+            if (string.IsNullOrEmpty(query) || string.IsNullOrEmpty(fieldName) || startIndex < 0 || startIndex >= query.Length)
+            {
+                return null;
+            }
+
+            var braceDepth = 0;
+            var parenDepth = 0;
+            var inString = false;
+            var i = startIndex;
+
+            while (i < query.Length)
+            {
+                var c = query[i];
+
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < query.Length)
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    i++;
+                    continue;
+                }
+
+                if (braceDepth == 0 && parenDepth == 0 && MatchesFieldAt(query, i, fieldName))
+                {
+                    var j = SkipWhitespace(query, i + fieldName.Length);
+
+                    if (j < query.Length && query[j] == '(')
+                    {
+                        j = SkipBalancedParens(query, j);
+                        if (j < 0)
+                        {
+                            return null;
+                        }
+
+                        j = SkipWhitespace(query, j);
+                    }
+
+                    if (j < query.Length && query[j] == '{')
+                    {
+                        return ReadBalancedBraceContents(query, j);
+                    }
+                }
+
+                if (c == '(')
+                {
+                    parenDepth++;
+                    i++;
+                    continue;
+                }
+
+                if (c == ')')
+                {
+                    if (parenDepth > 0)
+                    {
+                        parenDepth--;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (parenDepth > 0)
+                {
+                    i++;
+                    continue;
+                }
+
+                if (c == '{')
+                {
+                    braceDepth++;
+                    i++;
+                    continue;
+                }
+
+                if (c == '}')
+                {
+                    braceDepth--;
+                    if (braceDepth < 0)
+                    {
+                        return null;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                i++;
+            }
+
+            return null;
+        }
+
+        private static bool IsGraphQlIdentifierChar(char c)
+        {
+            return char.IsLetterOrDigit(c) || c == '_';
+        }
+
+        private static bool MatchesFieldAt(string query, int index, string fieldName)
+        {
+            if (index + fieldName.Length > query.Length)
+            {
+                return false;
+            }
+
+            if (string.Compare(query, index, fieldName, 0, fieldName.Length, StringComparison.Ordinal) != 0)
+            {
+                return false;
+            }
+
+            if (IsGraphQlIdentifierChar(fieldName[0]) && index > 0 && IsGraphQlIdentifierChar(query[index - 1]))
+            {
+                return false;
+            }
+
+            var end = index + fieldName.Length;
+            if (IsGraphQlIdentifierChar(fieldName[fieldName.Length - 1]) && end < query.Length && IsGraphQlIdentifierChar(query[end]))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static int SkipWhitespace(string query, int index)
+        {
+            while (index < query.Length && char.IsWhiteSpace(query[index]))
+            {
+                index++;
+            }
+
+            return index;
+        }
+
+        private static int SkipBalancedParens(string query, int openParenIndex)
+        {
+            var depth = 0;
+            var inString = false;
+            var i = openParenIndex;
+
+            while (i < query.Length)
+            {
+                var c = query[i];
+
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < query.Length)
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    i++;
+                    continue;
+                }
+
+                if (c == '(')
+                {
+                    depth++;
+                }
+                else if (c == ')')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return i + 1;
+                    }
+                }
+
+                i++;
+            }
+
+            return -1;
+        }
+
+        private static string ReadBalancedBraceContents(string query, int openBraceIndex)
+        {
+            var depth = 0;
+            var inString = false;
+            var i = openBraceIndex;
+
+            while (i < query.Length)
+            {
+                var c = query[i];
+
+                if (inString)
+                {
+                    if (c == '\\' && i + 1 < query.Length)
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    if (c == '"')
+                    {
+                        inString = false;
+                    }
+
+                    i++;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inString = true;
+                    i++;
+                    continue;
+                }
+
+                if (c == '{')
+                {
+                    depth++;
+                }
+                else if (c == '}')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return query.Substring(openBraceIndex + 1, i - openBraceIndex - 1);
+                    }
+                }
+
+                i++;
+            }
+
+            return null;
+        }
+
         // Routes fake responses by GraphQL operation name (the "query <Name>" token in the query
         // document) and records every executed operation and its serialized variables. No network
         // and no token are involved.
@@ -760,8 +1042,8 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             public Dictionary<string, string> VariablesByOperation { get; } = new Dictionary<string, string>();
 
-            // The raw GraphQL document per operation, so tests can assert on the query text itself
-            // (review F2): a canned response alone cannot catch an invalid field name or filter.
+            // The raw GraphQL document per operation, so tests can assert on the query text itself:
+            // a canned response alone cannot catch an invalid field name or filter.
             public Dictionary<string, string> QueriesByOperation { get; } = new Dictionary<string, string>();
 
             public void AddResponse(string operation, string json)
