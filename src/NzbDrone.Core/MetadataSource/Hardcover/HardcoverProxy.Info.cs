@@ -802,6 +802,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             [JsonPropertyName("default_ebook_edition_id")]
             public int? DefaultEbookEditionId { get; set; }
+
+            [JsonPropertyName("editions")]
+            public List<HardcoverEditionResource> Editions { get; set; }
+
+            [JsonPropertyName("contributions")]
+            public List<HardcoverSearchContribution> Contributions { get; set; }
         }
 
         public class HardcoverEditionResource

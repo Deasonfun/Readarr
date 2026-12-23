@@ -54,17 +54,18 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 primary_override
                 contributor_role { name }";
 
-        // One multi-root hydration query per batch of book ids: book rows, all their editions and
-        // their contributions in a single round trip, so discovery never fans out one query per
-        // hit. Contributions are filtered through the `book` relationship and keyed by
-        // contributable_id — there is no book_id column on contributions (review F1).
+        // Single-root hydration query per batch of book ids: book rows with nested editions,
+        // contributions and each contributor's author row in one top-level root, avoiding a
+        // separate post-hydration authors query and keeping discovery within one GraphQL root.
         private const string SearchBookHydrateQuery = @"
             query HardcoverSearchBookHydrate($ids: [Int!]!) {
               books(where: {id: {_in: $ids}}) {" + BookFields + @"
-              }
-              editions(where: {book_id: {_in: $ids}}) {" + EditionFields + @"
-              }
-              contributions(where: {book: {id: {_in: $ids}}}) {" + DiscoveryContributionFields + @"
+                editions {" + EditionFields + @"
+                }
+                contributions {" + DiscoveryContributionFields + @"
+                  author {" + AuthorFields + @"
+                  }
+                }
               }
             }";
 
@@ -192,8 +193,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return rows.Select(MapSearchAuthor).ToList();
         }
 
-        // Authors first, then books. Both halves are de-duplicated on their foreign id.
-        public List<object> SearchForNewEntity(string title)
+        // Authors first, then books (or books only when bookOnly is true). Both halves are
+        // de-duplicated on their foreign id.
+        public List<object> SearchForNewEntity(string title, bool bookOnly = false)
         {
             var results = new List<object>();
 
@@ -202,19 +204,22 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 return results;
             }
 
-            var seenAuthorIds = new HashSet<string>();
-            foreach (var author in SearchForNewAuthor(title))
+            if (!bookOnly)
             {
-                if (seenAuthorIds.Add(author.ForeignAuthorId))
+                var seenAuthorIds = new HashSet<string>();
+                foreach (var author in SearchForNewAuthor(title))
                 {
-                    results.Add(author);
+                    if (seenAuthorIds.Add(author.ForeignAuthorId))
+                    {
+                        results.Add(author);
+                    }
                 }
             }
 
             var seenBookIds = new HashSet<string>();
 
             // The book half carries only the default/monitored edition, keeping the entity-search
-            // response small (review F8).
+            // response small.
             foreach (var book in SearchForNewBook(title, null, getAllEditions: false))
             {
                 if (seenBookIds.Add(book.ForeignBookId))
@@ -268,15 +273,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
         }
 
         // Hydrates book rows from ids (search hits, edition book_ids or Goodreads mappings) and
-        // attributes each book its primary contributor. Books with no resolvable author are
-        // skipped: the API consumer (SearchController) dereferences book.Author.Value and
-        // book.Editions.Value.Single(x => x.Monitored) unguarded, so a discovery Book without an
-        // author would 500 the whole search response (review F3). Books with zero edition rows
-        // are skipped for the same reason (H-077).
-        //
-        // The contributions root is filtered through the `book` relationship and keyed by
-        // contributable_id: the schema's contributions table has no book_id column — the book side
-        // is contributable_type/contributable_id, reachable via the `book` relationship (review F1).
+        // attributes each book its primary contributor using the nested editions, contributions
+        // and author rows returned on each book. Books with no resolvable author or zero edition
+        // rows are skipped: the API consumer (SearchController) dereferences book.Author.Value and
+        // book.Editions.Value.Single(x => x.Monitored) unguarded, so either missing would fail the
+        // whole search response.
         private List<Book> HydrateBooks(List<int> bookIds, bool getAllEditions)
         {
             var books = new List<Book>();
@@ -295,56 +296,31 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                 return books;
             }
 
-            var editionsByBook = (data?.Editions ?? new List<HardcoverEditionResource>()).GroupBy(x => x.BookId).ToDictionary(x => x.Key, x => x.ToList());
-            var contributionsByBook = (data?.Contributions ?? new List<HardcoverSearchContribution>())
-                .Where(x => x.ContributableId > 0)
-                .GroupBy(x => x.ContributableId)
-                .ToDictionary(x => x.Key, x => x.ToList());
-
-            var primaryAuthorIds = new List<int>();
-            var primaryAuthorIdByBook = new Dictionary<int, int>();
-
             foreach (var row in bookRows)
             {
-                contributionsByBook.TryGetValue(row.Id, out var contributions);
-                var primaryAuthorId = ResolveDiscoveryPrimaryAuthorId(contributions ?? new List<HardcoverSearchContribution>());
-                primaryAuthorIdByBook[row.Id] = primaryAuthorId;
+                var primaryContribution = ResolveDiscoveryPrimaryContribution(row.Contributions);
+                var authorRow = primaryContribution?.Author;
 
-                if (primaryAuthorId > 0 && !primaryAuthorIds.Contains(primaryAuthorId))
-                {
-                    primaryAuthorIds.Add(primaryAuthorId);
-                }
-            }
-
-            var metadataByAuthorId = primaryAuthorIds.Any()
-                ? GetAuthorRows(primaryAuthorIds).GroupBy(x => x.Id).ToDictionary(x => x.Key, x => MapAuthorMetadata(x.First()))
-                : new Dictionary<int, AuthorMetadata>();
-
-            foreach (var row in bookRows)
-            {
-                if (!primaryAuthorIdByBook.TryGetValue(row.Id, out var primaryAuthorId) ||
-                    primaryAuthorId <= 0 ||
-                    !metadataByAuthorId.TryGetValue(primaryAuthorId, out var metadata))
+                if (authorRow == null || authorRow.Id <= 0)
                 {
                     _logger.Debug("Hardcover book {0}: no attributed author in discovery results; skipping because consumers dereference Author unguarded", row.Id);
                     continue;
                 }
 
-                editionsByBook.TryGetValue(row.Id, out var editions);
-                var bookEditions = editions ?? new List<HardcoverEditionResource>();
+                var bookEditions = row.Editions ?? new List<HardcoverEditionResource>();
 
                 if (!getAllEditions && bookEditions.Any())
                 {
                     // Attach exactly the monitored edition so consumers' .Single(x => x.Monitored)
                     // always resolves. Fall back to the popularity-ranked edition when the book row
-                    // names no default ebook edition, instead of returning zero editions (review F5).
+                    // names no default ebook edition, instead of returning zero editions.
                     var monitoredId = ResolveMonitoredEditionId(row, bookEditions);
                     bookEditions = bookEditions.Where(x => x.Id == monitoredId).ToList();
                 }
 
                 // A book with zero edition rows is skipped, not returned: SearchController's
                 // MapToResource dereferences book.Editions.Value.Single(x => x.Monitored)
-                // unguarded, so one edition-less hit would 500 the whole search response (H-077).
+                // unguarded, so one edition-less hit would 500 the whole search response.
                 // The check sits after the narrowing above so both getAllEditions modes are
                 // covered by construction; the narrowing can never empty a non-empty list.
                 if (!bookEditions.Any())
@@ -353,6 +329,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
                     continue;
                 }
 
+                var metadata = MapAuthorMetadata(authorRow);
                 var book = MapBook(row, bookEditions);
                 book.AuthorMetadata = metadata;
                 book.Author = new Author { Metadata = metadata, CleanName = Parser.Parser.CleanAuthorName(metadata.Name) };
@@ -362,32 +339,30 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             return books;
         }
 
-        // Discovery-local primary-contributor resolution (review F4). The schema puts the
-        // contributor's role in contributor_role { name } and the explicit primary flag in
-        // primary_override; contributable_type only describes the entity contributed to. Rank:
+        // Discovery-local primary-contributor resolution. The schema puts the contributor's role
+        // in contributor_role { name } and the explicit primary flag in primary_override. Rank:
         // 1) an explicit primary_override = true, 2) a contributor whose role reads as an author,
-        // 3) the first contributor with a positive author id. Info.cs's ResolvePrimaryAuthorId is
-        // left untouched for H-073's blocked rework.
-        private static int ResolveDiscoveryPrimaryAuthorId(List<HardcoverSearchContribution> contributions)
+        // 3) the first contributor with a positive author id.
+        private static HardcoverSearchContribution ResolveDiscoveryPrimaryContribution(List<HardcoverSearchContribution> contributions)
         {
             if (contributions == null)
             {
-                return 0;
+                return null;
             }
 
             var overridden = contributions.FirstOrDefault(x => x.PrimaryOverride == true && x.AuthorId > 0);
             if (overridden != null)
             {
-                return overridden.AuthorId;
+                return overridden;
             }
 
             var authorRole = contributions.FirstOrDefault(x => IsAuthorRole(x.ContributorRole?.Name) && x.AuthorId > 0);
             if (authorRole != null)
             {
-                return authorRole.AuthorId;
+                return authorRole;
             }
 
-            return contributions.FirstOrDefault(x => x.AuthorId > 0)?.AuthorId ?? 0;
+            return contributions.FirstOrDefault(x => x.AuthorId > 0);
         }
 
         private static bool IsAuthorRole(string roleName)
@@ -497,6 +472,9 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
 
             [JsonPropertyName("contributor_role")]
             public HardcoverContributorRoleResource ContributorRole { get; set; }
+
+            [JsonPropertyName("author")]
+            public HardcoverAuthorResource Author { get; set; }
         }
 
         public class HardcoverContributorRoleResource
@@ -505,18 +483,12 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public string Name { get; set; }
         }
 
-        // Response shape of the discovery hydration query: book rows, their editions and their
-        // contributions in one round trip.
+        // Response shape of the single-root discovery hydration query: book rows carrying nested
+        // editions, contributions and contributor author rows.
         public class HardcoverSearchHydrateData
         {
             [JsonPropertyName("books")]
             public List<HardcoverBookResource> Books { get; set; }
-
-            [JsonPropertyName("editions")]
-            public List<HardcoverEditionResource> Editions { get; set; }
-
-            [JsonPropertyName("contributions")]
-            public List<HardcoverSearchContribution> Contributions { get; set; }
         }
     }
 }
