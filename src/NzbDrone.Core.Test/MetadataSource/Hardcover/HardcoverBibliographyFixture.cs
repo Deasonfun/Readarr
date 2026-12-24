@@ -341,6 +341,37 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         }
 
         [Test]
+        public void get_author_bibliography_dedups_duplicate_contributable_id_contribution_rows()
+        {
+            var hydratedIds = new List<int>();
+            var hydrationCalls = 0;
+
+            _client.SetResponse("GetHardcoverAuthor", AuthorJson);
+            _client.SetResponse("GetHardcoverAuthorBibliographyContributions", @"{
+  ""contributions"": [
+    { ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"" },
+    { ""author_id"": 123, ""contributable_id"": 77, ""contributable_type"": ""Book"" },
+    { ""author_id"": 123, ""contributable_id"": 78, ""contributable_type"": ""Book"" }
+  ]
+}");
+            _client.SetHandler("GetHardcoverAuthorBibliographyBooks", vars =>
+            {
+                hydrationCalls++;
+                var ids = vars.GetProperty("ids").EnumerateArray().Select(x => x.GetInt32()).ToList();
+                hydratedIds.AddRange(ids);
+                return BuildBooksJson(ids);
+            });
+
+            var result = _subject.GetAuthorBibliography("hc:123");
+
+            Assert.That(hydrationCalls, Is.EqualTo(1));
+            Assert.That(hydratedIds, Is.EqualTo(new[] { 77, 78 }));
+            Assert.That(result.Books, Has.Count.EqualTo(2));
+            Assert.That(result.Books.Select(b => b.ForeignBookId), Is.EquivalentTo(new[] { "hc:77", "hc:78" }));
+            AssertLegacyAuthorQueriesNeverUsed();
+        }
+
+        [Test]
         public void get_author_bibliography_caches_successful_result_and_does_not_cache_failures()
         {
             var authorAttempts = 0;
@@ -359,6 +390,11 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
                     return @"{ ""authors"": [] }";
                 }
 
+                if (authorAttempts == 3)
+                {
+                    throw HardcoverException.RateLimited("Rate limited upstream", 503);
+                }
+
                 return AuthorJson;
             });
 
@@ -373,15 +409,22 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.Throws<AuthorNotFoundException>(() => _subject.GetAuthorBibliography("hc:123"));
             Assert.That(_client.Operations, Has.Count.EqualTo(2));
 
-            // Third call succeeds -> cached.
+            // Third call fails with a rate-limited 503 HardcoverException -> retried and not cached.
+            var rateLimitedException = Assert.Throws<HardcoverException>(() => _subject.GetAuthorBibliography("hc:123"));
+            Assert.That(rateLimitedException, Is.Not.Null);
+            Assert.That(rateLimitedException.IsRateLimited, Is.True);
+            Assert.That(rateLimitedException.StatusCode, Is.EqualTo(503));
+            Assert.That(_client.Operations, Has.Count.EqualTo(3));
+
+            // Fourth call succeeds -> cached.
             var firstSuccess = _subject.GetAuthorBibliography("hc:123");
             var operationsAfterSuccess = _client.Operations.Count;
 
             Assert.That(firstSuccess.ForeignAuthorId, Is.EqualTo("hc:123"));
             Assert.That(firstSuccess.Books, Has.Count.EqualTo(1));
-            Assert.That(operationsAfterSuccess, Is.EqualTo(5));
+            Assert.That(operationsAfterSuccess, Is.EqualTo(6));
 
-            // Fourth call hits cache -> zero additional operations, same data.
+            // Fifth call hits cache -> zero additional operations, same data.
             var cachedResult = _subject.GetAuthorBibliography("hc:123");
 
             Assert.That(_client.Operations, Has.Count.EqualTo(operationsAfterSuccess));
