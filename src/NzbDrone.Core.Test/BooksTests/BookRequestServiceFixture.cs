@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using FluentAssertions;
+using FluentValidation;
+using FluentValidation.Results;
 using Moq;
 using NUnit.Framework;
 using NzbDrone.Core.Books;
 using NzbDrone.Core.Exceptions;
+using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.IndexerSearch;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.MetadataSource;
@@ -138,12 +141,13 @@ namespace NzbDrone.Core.Test.BooksTests
             capturedAuthor.RootFolderPath.Should().Be("/books-primary");
             capturedAuthor.QualityProfileId.Should().Be(4);
             capturedAuthor.MetadataProfileId.Should().Be(5);
-            capturedAuthor.Monitored.Should().BeFalse();
+            capturedAuthor.Monitored.Should().BeTrue();
             capturedAuthor.MonitorNewItems.Should().Be(NewItemMonitorTypes.None);
             capturedAuthor.Tags.Should().NotBeNull();
             capturedAuthor.Tags.Should().BeEmpty();
             capturedAuthor.AddOptions.Should().NotBeNull();
-            capturedAuthor.AddOptions.Monitor.Should().Be(MonitorTypes.None);
+            capturedAuthor.AddOptions.Monitor.Should().Be(MonitorTypes.Future);
+            capturedAuthor.AddOptions.BooksToMonitor.Should().Equal("hc:42");
             capturedAuthor.AddOptions.Monitored.Should().BeFalse();
             capturedAuthor.AddOptions.SearchForMissingBooks.Should().BeFalse();
 
@@ -162,10 +166,16 @@ namespace NzbDrone.Core.Test.BooksTests
             capturedBook.AuthorMetadataId.Should().Be(100);
             capturedBook.AddOptions.Should().NotBeNull();
             capturedBook.AddOptions.AddType.Should().Be(BookAddType.Manual);
-            capturedBook.ForeignEditionId.Should().Be("hc:100");
-            capturedBook.Editions.Value.Where(e => e.Monitored).Should().ContainSingle(e => e.ForeignEditionId == "hc:100" && e.Id == 5);
+            capturedBook.ForeignEditionId.Should().Be("hc:200");
+            capturedBook.Editions.Value.Where(e => e.Monitored).Should().ContainSingle(e => e.ForeignEditionId == "hc:200" && e.Id == 20 && e.ManualAdd);
+            capturedBook.Editions.Value.Where(e => e.ManualAdd).Should().ContainSingle(e => e.ForeignEditionId == "hc:200" && e.Id == 20);
             capturedBook.Editions.Value.Count(e => !e.Monitored).Should().Be(2);
+            capturedBook.Editions.Value.Where(e => !e.Monitored).Should().OnlyContain(e => !e.ManualAdd);
 
+            Mocker.GetMock<IImportListExclusionService>()
+                .Verify(x => x.Delete("hc:42"), Times.Once());
+            Mocker.GetMock<IImportListExclusionService>()
+                .Verify(x => x.Delete("hc:10"), Times.Once());
             Mocker.GetMock<IBookService>()
                 .Verify(x => x.AddBook(It.IsAny<Book>(), false), Times.Once());
             Mocker.GetMock<IProvideBookInfo>()
@@ -173,6 +183,56 @@ namespace NzbDrone.Core.Test.BooksTests
 
             pushedCommand.Should().NotBeNull();
             pushedCommand.BookIds.Should().Equal(55);
+        }
+
+        [Test]
+        public void should_fallback_to_deterministic_edition_when_provider_marks_zero_monitored_editions()
+        {
+            var primaryMetadata = CreateAuthorMetadata("hc:10", "Frank Herbert");
+            var providerBook = CreateProviderBook("hc:42", primaryMetadata);
+            foreach (var edition in providerBook.Editions.Value)
+            {
+                edition.Monitored = false;
+            }
+
+            var existingAuthor = new Author
+            {
+                Id = 12,
+                AuthorMetadataId = 100,
+                Metadata = primaryMetadata,
+                Monitored = true
+            };
+
+            Mocker.GetMock<IBookService>()
+                .Setup(x => x.FindById("hc:42"))
+                .Returns((Book)null);
+
+            Mocker.GetMock<IProvideBookInfo>()
+                .Setup(x => x.GetBookInfo("hc:42"))
+                .Returns(Tuple.Create("hc:10", providerBook, new List<AuthorMetadata> { primaryMetadata }));
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(x => x.FindById("hc:10"))
+                .Returns(existingAuthor);
+
+            Book capturedBook = null;
+            Mocker.GetMock<IBookService>()
+                .Setup(x => x.AddBook(It.IsAny<Book>(), false))
+                .Callback<Book, bool>((book, _) => capturedBook = book)
+                .Returns<Book, bool>((book, _) =>
+                {
+                    book.Id = 88;
+                    return book;
+                });
+
+            var result = Subject.RequestBook("hc:42");
+
+            result.BookId.Should().Be(88);
+            capturedBook.Should().NotBeNull();
+            capturedBook.ForeignEditionId.Should().Be("hc:100");
+            capturedBook.Editions.Value.Where(e => e.Monitored).Should().ContainSingle(e => e.ForeignEditionId == "hc:100" && e.Id == 5 && e.ManualAdd);
+            capturedBook.Editions.Value.Where(e => e.ManualAdd).Should().ContainSingle(e => e.ForeignEditionId == "hc:100" && e.Id == 5);
+            capturedBook.Editions.Value.Where(e => !e.Monitored).Should().OnlyContain(e => !e.ManualAdd);
         }
 
         [Test]
@@ -722,6 +782,164 @@ namespace NzbDrone.Core.Test.BooksTests
             ExceptionVerification.ExpectedWarns(1);
         }
 
+        [Test]
+        public void should_throw_author_not_found_when_add_author_throws_not_found_validation_exception()
+        {
+            var primaryMetadata = CreateAuthorMetadata("hc:10", "Frank Herbert");
+            var providerBook = CreateProviderBook("hc:42", primaryMetadata);
+
+            Mocker.GetMock<IBookService>()
+                .Setup(x => x.FindById("hc:42"))
+                .Returns((Book)null);
+
+            Mocker.GetMock<IProvideBookInfo>()
+                .Setup(x => x.GetBookInfo("hc:42"))
+                .Returns(Tuple.Create("hc:10", providerBook, new List<AuthorMetadata> { primaryMetadata }));
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(x => x.FindById("hc:10"))
+                .Returns((Author)null);
+
+            Mocker.GetMock<IRootFolderService>()
+                .Setup(x => x.All())
+                .Returns(new List<RootFolder>
+                {
+                    new RootFolder { Id = 1, Path = "/books", DefaultQualityProfileId = 2, DefaultMetadataProfileId = 3 }
+                });
+
+            Mocker.GetMock<IAddAuthorService>()
+                .Setup(x => x.AddAuthor(It.IsAny<Author>(), false))
+                .Throws(new ValidationException(new List<ValidationFailure>
+                {
+                    new ValidationFailure("ForeignAuthorId", "An author with this ID was not found", "hc:10")
+                }));
+
+            var ex = Assert.Throws<AuthorNotFoundException>(() => Subject.RequestBook("hc:42"));
+
+            ex.ForeignAuthorId.Should().Be("hc:10");
+
+            Mocker.GetMock<IImportListExclusionService>()
+                .Verify(x => x.Delete(It.IsAny<string>()), Times.Never());
+            Mocker.GetMock<IBookService>()
+                .Verify(x => x.AddBook(It.IsAny<Book>(), It.IsAny<bool>()), Times.Never());
+            Mocker.GetMock<IManageCommandQueue>()
+                .Verify(x => x.Push(It.IsAny<BookSearchCommand>(), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()), Times.Never());
+        }
+
+        [Test]
+        public void should_throw_bad_gateway_when_new_book_queue_push_fails_and_succeed_idempotently_on_retry()
+        {
+            var primaryMetadata = CreateAuthorMetadata("hc:10", "Frank Herbert");
+            var providerBook = CreateProviderBook("hc:42", primaryMetadata);
+            Book storedBook = null;
+            Author storedAuthor = null;
+
+            Mocker.GetMock<IBookService>()
+                .Setup(x => x.FindById("hc:42"))
+                .Returns(() => storedBook);
+
+            Mocker.GetMock<IProvideBookInfo>()
+                .Setup(x => x.GetBookInfo("hc:42"))
+                .Returns(Tuple.Create("hc:10", providerBook, new List<AuthorMetadata> { primaryMetadata }));
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(x => x.FindById("hc:10"))
+                .Returns(() => storedAuthor);
+
+            Mocker.GetMock<IAuthorService>()
+                .Setup(x => x.GetAuthorByMetadataId(100))
+                .Returns(() => storedAuthor);
+
+            Mocker.GetMock<IRootFolderService>()
+                .Setup(x => x.All())
+                .Returns(new List<RootFolder>
+                {
+                    new RootFolder { Id = 1, Path = "/books", DefaultQualityProfileId = 2, DefaultMetadataProfileId = 3 }
+                });
+
+            Mocker.GetMock<IAddAuthorService>()
+                .Setup(x => x.AddAuthor(It.IsAny<Author>(), false))
+                .Returns<Author, bool>((author, _) =>
+                {
+                    author.Id = 7;
+                    author.AuthorMetadataId = 100;
+                    storedAuthor = author;
+                    return author;
+                });
+
+            Mocker.GetMock<IBookService>()
+                .Setup(x => x.AddBook(It.IsAny<Book>(), false))
+                .Returns<Book, bool>((book, _) =>
+                {
+                    book.Id = 55;
+                    storedBook = book;
+                    return book;
+                });
+
+            Mocker.GetMock<IEditionService>()
+                .Setup(x => x.GetEditionsByBook(55))
+                .Returns(() => storedBook.Editions.Value);
+
+            Mocker.GetMock<IManageCommandQueue>()
+                .SetupSequence(x => x.Push(It.IsAny<BookSearchCommand>(), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()))
+                .Throws(new InvalidOperationException("Queue storage failure"))
+                .Returns(new CommandModel());
+
+            Assert.Throws<BookRequestBadGatewayException>(() => Subject.RequestBook("hc:42"));
+
+            storedBook.Should().NotBeNull();
+            storedBook.Monitored.Should().BeTrue();
+            storedBook.Editions.Value.Should().ContainSingle(e => e.Monitored);
+
+            var retryResult = Subject.RequestBook("hc:42");
+
+            retryResult.Should().NotBeNull();
+            retryResult.ForeignBookId.Should().Be("hc:42");
+            retryResult.BookId.Should().Be(55);
+            retryResult.AuthorId.Should().Be(7);
+            retryResult.AuthorAdded.Should().BeFalse();
+            retryResult.SearchQueued.Should().BeTrue();
+            retryResult.AlreadyRequested.Should().BeTrue();
+
+            ExceptionVerification.ExpectedWarns(1);
+
+            Mocker.GetMock<IProvideBookInfo>()
+                .Verify(x => x.GetBookInfo("hc:42"), Times.Once());
+            Mocker.GetMock<IAddAuthorService>()
+                .Verify(x => x.AddAuthor(It.IsAny<Author>(), It.IsAny<bool>()), Times.Once());
+            Mocker.GetMock<IBookService>()
+                .Verify(x => x.AddBook(It.IsAny<Book>(), It.IsAny<bool>()), Times.Once());
+            Mocker.GetMock<IManageCommandQueue>()
+                .Verify(x => x.Push(It.Is<BookSearchCommand>(c => c.BookIds.SequenceEqual(new[] { 55 })), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()), Times.Exactly(2));
+        }
+
+        [Test]
+        public void should_throw_bad_gateway_when_provider_throws_generic_exception()
+        {
+            Mocker.GetMock<IBookService>()
+                .Setup(x => x.FindById("hc:42"))
+                .Returns((Book)null);
+
+            Mocker.GetMock<IProvideBookInfo>()
+                .Setup(x => x.GetBookInfo("hc:42"))
+                .Throws(new InvalidOperationException("Bearer secret-hardcover-api-token-xyz failed"));
+
+            var ex = Assert.Throws<BookRequestBadGatewayException>(() => Subject.RequestBook("hc:42"));
+
+            ex.Message.Should().NotContain("secret-hardcover-api-token-xyz");
+
+            ExceptionVerification.ExpectedWarns(1);
+
+            Mocker.GetMock<IAddAuthorService>()
+                .Verify(x => x.AddAuthor(It.IsAny<Author>(), It.IsAny<bool>()), Times.Never());
+            Mocker.GetMock<IImportListExclusionService>()
+                .Verify(x => x.Delete(It.IsAny<string>()), Times.Never());
+            Mocker.GetMock<IBookService>()
+                .Verify(x => x.AddBook(It.IsAny<Book>(), It.IsAny<bool>()), Times.Never());
+            Mocker.GetMock<IManageCommandQueue>()
+                .Verify(x => x.Push(It.IsAny<BookSearchCommand>(), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()), Times.Never());
+        }
+
         [TestCase(null)]
         [TestCase("")]
         [TestCase("123")]
@@ -757,6 +975,8 @@ namespace NzbDrone.Core.Test.BooksTests
                 .Verify(x => x.All(), Times.Never());
             Mocker.GetMock<IMetadataProfileService>()
                 .Verify(x => x.All(), Times.Never());
+            Mocker.GetMock<IImportListExclusionService>()
+                .Verify(x => x.Delete(It.IsAny<string>()), Times.Never());
             Mocker.GetMock<IManageCommandQueue>()
                 .Verify(x => x.Push(It.IsAny<BookSearchCommand>(), It.IsAny<CommandPriority>(), It.IsAny<CommandTrigger>()), Times.Never());
         }

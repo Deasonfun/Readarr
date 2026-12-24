@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using FluentValidation;
 using NLog;
 using NzbDrone.Core.Exceptions;
+using NzbDrone.Core.ImportLists.Exclusions;
 using NzbDrone.Core.IndexerSearch;
 using NzbDrone.Core.Messaging.Commands;
 using NzbDrone.Core.MetadataSource;
@@ -43,6 +45,7 @@ namespace NzbDrone.Core.Books
         private readonly IRootFolderService _rootFolderService;
         private readonly IQualityProfileService _qualityProfileService;
         private readonly IMetadataProfileService _metadataProfileService;
+        private readonly IImportListExclusionService _importListExclusionService;
         private readonly IManageCommandQueue _commandQueueManager;
         private readonly Logger _logger;
 
@@ -55,6 +58,7 @@ namespace NzbDrone.Core.Books
             IRootFolderService rootFolderService,
             IQualityProfileService qualityProfileService,
             IMetadataProfileService metadataProfileService,
+            IImportListExclusionService importListExclusionService,
             IManageCommandQueue commandQueueManager,
             Logger logger)
         {
@@ -66,6 +70,7 @@ namespace NzbDrone.Core.Books
             _rootFolderService = rootFolderService;
             _qualityProfileService = qualityProfileService;
             _metadataProfileService = metadataProfileService;
+            _importListExclusionService = importListExclusionService;
             _commandQueueManager = commandQueueManager;
             _logger = logger;
         }
@@ -172,11 +177,13 @@ namespace NzbDrone.Core.Books
             }
 
             var editions = providerBook.Editions.Value;
-            var selectedEdition = SelectDeterministicEdition(editions);
+            var selectedEdition = SelectNewBookEdition(editions);
 
             foreach (var edition in editions)
             {
-                edition.Monitored = ReferenceEquals(edition, selectedEdition);
+                var isSelected = ReferenceEquals(edition, selectedEdition);
+                edition.Monitored = isSelected;
+                edition.ManualAdd = isSelected;
             }
 
             providerBook.Monitored = true;
@@ -190,7 +197,7 @@ namespace NzbDrone.Core.Books
                 AddType = BookAddType.Manual
             };
 
-            var addedBook = AddBook(foreignBookId, providerBook);
+            var addedBook = AddBook(foreignBookId, foreignAuthorId, providerBook);
             var bookId = addedBook.Id;
             var authorId = addedBook.AuthorId != 0 ? addedBook.AuthorId : dbAuthor.Id;
 
@@ -276,12 +283,13 @@ namespace NzbDrone.Core.Books
                 RootFolderPath = rootFolder.Path,
                 QualityProfileId = qualityProfileId,
                 MetadataProfileId = metadataProfileId,
-                Monitored = false,
+                Monitored = true,
                 MonitorNewItems = NewItemMonitorTypes.None,
                 Tags = new HashSet<int>(),
                 AddOptions = new AddAuthorOptions
                 {
-                    Monitor = MonitorTypes.None,
+                    Monitor = MonitorTypes.Future,
+                    BooksToMonitor = new List<string> { foreignBookId },
                     Monitored = false,
                     SearchForMissingBooks = false
                 }
@@ -317,17 +325,29 @@ namespace NzbDrone.Core.Books
             {
                 throw;
             }
+            catch (ValidationException ex) when (IsAuthorNotFoundValidationException(ex))
+            {
+                throw new AuthorNotFoundException(foreignAuthorId);
+            }
             catch (Exception ex)
             {
+                if (IsAuthorNotFoundValidationException(ex))
+                {
+                    throw new AuthorNotFoundException(foreignAuthorId);
+                }
+
                 _logger.Warn(ex, "Failed to add author {0} for book {1}", foreignAuthorId, foreignBookId);
                 throw new BookRequestBadGatewayException($"Failed to add author '{foreignAuthorId}' for book '{foreignBookId}'.", ex);
             }
         }
 
-        private Book AddBook(string foreignBookId, Book book)
+        private Book AddBook(string foreignBookId, string foreignAuthorId, Book book)
         {
             try
             {
+                _importListExclusionService.Delete(book.ForeignBookId);
+                _importListExclusionService.Delete(foreignAuthorId);
+
                 var addedBook = _bookService.AddBook(book, false);
                 if (addedBook == null)
                 {
@@ -371,6 +391,38 @@ namespace NzbDrone.Core.Books
                 _logger.Warn(ex, "Failed to queue search command for book {0} (id {1})", foreignBookId, bookId);
                 throw new BookRequestBadGatewayException($"Failed to queue search for book '{foreignBookId}'.", ex);
             }
+        }
+
+        private static bool IsAuthorNotFoundValidationException(Exception ex)
+        {
+            for (var current = ex; current != null; current = current.InnerException)
+            {
+                if (current is ValidationException validationException &&
+                    validationException.Errors != null &&
+                    validationException.Errors.Any(error =>
+                        error != null &&
+                        string.Equals(error.PropertyName, "ForeignAuthorId", StringComparison.OrdinalIgnoreCase) &&
+                        error.ErrorMessage != null &&
+                        error.ErrorMessage.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static Edition SelectNewBookEdition(IEnumerable<Edition> editions)
+        {
+            var editionList = editions.ToList();
+            var monitoredEditions = editionList.Where(x => x.Monitored).ToList();
+
+            if (monitoredEditions.Count == 1)
+            {
+                return monitoredEditions[0];
+            }
+
+            return SelectDeterministicEdition(editionList);
         }
 
         private static Edition SelectDeterministicEdition(IEnumerable<Edition> editions)
