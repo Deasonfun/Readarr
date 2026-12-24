@@ -150,6 +150,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
 
+            Assert.That(exception.Message, Does.StartWith("Hardcover returned errors:"));
             Assert.That(exception.Message, Does.Contain("Book not found"));
             Assert.That(exception.Message, Does.Contain("Upstream unavailable"));
         }
@@ -161,6 +162,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
 
+            Assert.That(exception.Message, Does.StartWith("Hardcover returned errors:"));
             Assert.That(exception.Message, Does.Contain("Partial failure"));
         }
 
@@ -304,7 +306,7 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
 
             var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<GraphQlData>(Query, null).GetAwaiter().GetResult());
 
-            Assert.That(exception.Message, Does.Contain("malformed"));
+            Assert.That(exception.Message, Is.EqualTo("Hardcover returned a malformed GraphQL response"));
         }
 
         [Test]
@@ -317,6 +319,152 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(exception.Message, Does.Contain("no data"));
             Assert.That(exception.Message, Does.Not.Contain(TestToken));
             Assert.That(exception.Message, Is.EqualTo("Hardcover returned a GraphQL response with no data"));
+            Assert.That(exception.StatusCode, Is.Null);
+        }
+
+        [Test]
+        public void missing_data_in_successful_response_throws_hardcover_exception()
+        {
+            _response = "{}";
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<HardcoverProxy.HardcoverSearchHydrateData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.Message, Does.Not.Contain(TestToken));
+            Assert.That(exception.Message, Is.EqualTo("Hardcover returned a GraphQL response with no data"));
+            Assert.That(exception.StatusCode, Is.Null);
+        }
+
+        [Test]
+        public async Task tolerant_date_deserialization_nulls_malformed_dates_and_retains_valid_dates_and_entities()
+        {
+            _response = @"{
+  ""data"": {
+    ""books"": [
+      {
+        ""id"": 702159,
+        ""title"": ""A Game of Thrones"",
+        ""release_date"": """",
+        ""editions"": [
+          {
+            ""id"": 32999804,
+            ""book_id"": 702159,
+            ""title"": ""Le cronache del ghiaccio e del fuoco, Vol. 1"",
+            ""release_date"": ""20011-04-19""
+          },
+          {
+            ""id"": 32999805,
+            ""book_id"": 702159,
+            ""title"": ""A Game of Thrones"",
+            ""release_date"": ""2004-12-01T00:00:00Z""
+          },
+          {
+            ""id"": 32999807,
+            ""book_id"": 702159,
+            ""title"": ""Undated Edition"",
+            ""release_date"": null
+          }
+        ],
+        ""contributions"": [
+          {
+            ""author_id"": 201,
+            ""contributable_id"": 702159,
+            ""primary_override"": true,
+            ""author"": {
+              ""id"": 201,
+              ""name"": ""Author One"",
+              ""born_date"": ""not-a-date"",
+              ""death_date"": ""2020-01-15T12:30:00Z""
+            }
+          }
+        ]
+      },
+      {
+        ""id"": 702160,
+        ""title"": ""A Clash of Kings"",
+        ""release_date"": ""1998-11-16"",
+        ""editions"": [
+          {
+            ""id"": 32999806,
+            ""book_id"": 702160,
+            ""title"": ""A Clash of Kings Paperback"",
+            ""release_date"": ""2004-12-01""
+          }
+        ],
+        ""contributions"": [
+          {
+            ""author_id"": 202,
+            ""contributable_id"": 702160,
+            ""primary_override"": true,
+            ""author"": {
+              ""id"": 202,
+              ""name"": ""Author Two"",
+              ""born_date"": ""1948-09-20"",
+              ""death_date"": ""   ""
+            }
+          }
+        ]
+      }
+    ]
+  }
+}";
+
+            var result = await _subject.ExecuteAsync<HardcoverProxy.HardcoverSearchHydrateData>(Query, new { ids = new[] { 702159, 702160 } });
+
+            Assert.That(result, Is.Not.Null);
+            Assert.That(result.Books, Has.Count.EqualTo(2));
+
+            var firstBook = result.Books.Single(x => x.Id == 702159);
+            Assert.That(firstBook.Title, Is.EqualTo("A Game of Thrones"));
+            Assert.That(firstBook.ReleaseDate, Is.Null);
+            Assert.That(firstBook.Editions, Has.Count.EqualTo(3));
+            Assert.That(firstBook.Editions.Single(x => x.Id == 32999804).ReleaseDate, Is.Null);
+            Assert.That(firstBook.Editions.Single(x => x.Id == 32999805).ReleaseDate, Is.EqualTo(new DateTime(2004, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
+            Assert.That(firstBook.Editions.Single(x => x.Id == 32999805).ReleaseDate.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
+            Assert.That(firstBook.Editions.Single(x => x.Id == 32999807).ReleaseDate, Is.Null);
+            Assert.That(firstBook.Contributions, Has.Count.EqualTo(1));
+            Assert.That(firstBook.Contributions[0].Author.Id, Is.EqualTo(201));
+            Assert.That(firstBook.Contributions[0].Author.BornDate, Is.Null);
+            Assert.That(firstBook.Contributions[0].Author.DeathDate, Is.EqualTo(new DateTime(2020, 1, 15, 12, 30, 0, DateTimeKind.Utc)));
+            Assert.That(firstBook.Contributions[0].Author.DeathDate.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
+
+            var secondBook = result.Books.Single(x => x.Id == 702160);
+            Assert.That(secondBook.Title, Is.EqualTo("A Clash of Kings"));
+            Assert.That(secondBook.ReleaseDate, Is.EqualTo(new DateTime(1998, 11, 16)));
+            Assert.That(secondBook.Editions, Has.Count.EqualTo(1));
+            Assert.That(secondBook.Editions[0].ReleaseDate, Is.EqualTo(new DateTime(2004, 12, 1)));
+            Assert.That(secondBook.Contributions, Has.Count.EqualTo(1));
+            Assert.That(secondBook.Contributions[0].Author.Id, Is.EqualTo(202));
+            Assert.That(secondBook.Contributions[0].Author.BornDate, Is.EqualTo(new DateTime(1948, 9, 20)));
+            Assert.That(secondBook.Contributions[0].Author.DeathDate, Is.Null);
+        }
+
+        [Test]
+        public void non_string_release_date_throws_malformed_graphql_response_exception()
+        {
+            _response = @"{
+  ""data"": {
+    ""books"": [
+      {
+        ""id"": 702159,
+        ""title"": ""A Game of Thrones"",
+        ""release_date"": ""1996-08-06"",
+        ""editions"": [
+          {
+            ""id"": 32999804,
+            ""book_id"": 702159,
+            ""title"": ""Le cronache del ghiaccio e del fuoco, Vol. 1"",
+            ""release_date"": 200110419
+          }
+        ],
+        ""contributions"": []
+      }
+    ]
+  }
+}";
+
+            var exception = Assert.Throws<HardcoverException>(() => _subject.ExecuteAsync<HardcoverProxy.HardcoverSearchHydrateData>(Query, null).GetAwaiter().GetResult());
+
+            Assert.That(exception.Message, Is.EqualTo("Hardcover returned a malformed GraphQL response"));
             Assert.That(exception.StatusCode, Is.Null);
         }
 

@@ -80,6 +80,53 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
         private const string EmptyMappingsJson = @"{ ""book_mappings"": [] }";
         private const string SearchBook88Json = @"{ ""search"": { ""ids"": [88], ""error"": null } }";
         private const string SearchBook99Json = @"{ ""search"": { ""ids"": [99], ""error"": null } }";
+        private const string SearchBook702159Json = @"{ ""search"": { ""ids"": [702159], ""error"": null } }";
+
+        // Book 702159 carries an out-of-range edition release_date ("20011-04-19") and a malformed
+        // author born_date ("not-a-date") alongside valid dates on the book, sibling edition, and
+        // author death_date. Hydration must retain the book, both editions, and the contributor,
+        // turning only the unparseable date strings into null.
+        private const string MalformedDateHydrateJson = @"{
+  ""books"": [{
+    ""id"": 702159,
+    ""title"": ""A Game of Thrones"",
+    ""release_date"": ""1996-08-06"",
+    ""rating"": 4.4,
+    ""ratings_count"": 500,
+    ""default_ebook_edition_id"": 32999805,
+    ""editions"": [
+      {
+        ""id"": 32999804,
+        ""book_id"": 702159,
+        ""title"": ""Le cronache del ghiaccio e del fuoco, Vol. 1"",
+        ""release_date"": ""20011-04-19"",
+        ""edition_format"": ""Paperback"",
+        ""users_count"": 10
+      },
+      {
+        ""id"": 32999805,
+        ""book_id"": 702159,
+        ""title"": ""A Game of Thrones"",
+        ""release_date"": ""2004-12-01T00:00:00Z"",
+        ""edition_format"": ""Ebook"",
+        ""users_count"": 200
+      }
+    ],
+    ""contributions"": [{
+      ""author_id"": 202,
+      ""contributable_id"": 702159,
+      ""primary_override"": true,
+      ""contributor_role"": { ""name"": ""Author"" },
+      ""author"": {
+        ""id"": 202,
+        ""name"": ""George R. R. Martin"",
+        ""bio"": ""Author of A Song of Ice and Fire."",
+        ""born_date"": ""not-a-date"",
+        ""death_date"": ""2020-01-15T12:30:00Z""
+      }
+    }]
+  }]
+}";
 
         // Book 88 names no default ebook edition: discovery must still attach exactly one (the
         // monitored fallback), never zero editions.
@@ -681,6 +728,38 @@ namespace NzbDrone.Core.Test.MetadataSource.Hardcover
             Assert.That(_client.VariablesByOperation["HardcoverEditionsByIsbn"], Does.Contain("9780441013593"));
             Assert.That(_client.VariablesByOperation["HardcoverEditionsByIsbn"], Does.Not.Contain("978-0-441"));
             Assert.That(results, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void should_retain_book_editions_and_author_when_hydration_contains_malformed_dates()
+        {
+            _client.AddResponse("HardcoverBookSearch", SearchBook702159Json);
+            _client.AddResponse("HardcoverSearchBookHydrate", MalformedDateHydrateJson);
+
+            var results = _subject.SearchForNewBook("A Game of Thrones", null);
+
+            Assert.That(results, Has.Count.EqualTo(1));
+
+            var book = results[0];
+            Assert.That(book.ForeignBookId, Is.EqualTo("hc:702159"));
+            Assert.That(book.Title, Is.EqualTo("A Game of Thrones"));
+            Assert.That(book.ReleaseDate, Is.EqualTo(new DateTime(1996, 8, 6)));
+            Assert.That(book.Editions.Value, Has.Count.EqualTo(2));
+
+            var badDateEdition = book.Editions.Value.Single(x => x.ForeignEditionId == "hc:32999804");
+            Assert.That(badDateEdition.Title, Is.EqualTo("Le cronache del ghiaccio e del fuoco, Vol. 1"));
+            Assert.That(badDateEdition.ReleaseDate, Is.Null);
+
+            var siblingEdition = book.Editions.Value.Single(x => x.ForeignEditionId == "hc:32999805");
+            Assert.That(siblingEdition.ReleaseDate, Is.EqualTo(new DateTime(2004, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
+            Assert.That(siblingEdition.ReleaseDate.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
+
+            Assert.That(book.AuthorMetadata.Value.ForeignAuthorId, Is.EqualTo("hc:202"));
+            Assert.That(book.AuthorMetadata.Value.Name, Is.EqualTo("George R. R. Martin"));
+            Assert.That(book.AuthorMetadata.Value.Born, Is.Null);
+            Assert.That(book.AuthorMetadata.Value.Died, Is.EqualTo(new DateTime(2020, 1, 15, 12, 30, 0, DateTimeKind.Utc)));
+            Assert.That(book.AuthorMetadata.Value.Died.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
+            Assert.That(book.Author.Value.Metadata.Value, Is.SameAs(book.AuthorMetadata.Value));
         }
 
         private static List<string> ExtractTopLevelRootFields(string query)

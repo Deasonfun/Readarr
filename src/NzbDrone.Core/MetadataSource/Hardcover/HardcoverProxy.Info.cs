@@ -762,9 +762,11 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public HardcoverImage Image { get; set; }
 
             [JsonPropertyName("born_date")]
+            [JsonConverter(typeof(TolerantNullableDateTimeConverter))]
             public DateTime? BornDate { get; set; }
 
             [JsonPropertyName("death_date")]
+            [JsonConverter(typeof(TolerantNullableDateTimeConverter))]
             public DateTime? DeathDate { get; set; }
         }
 
@@ -787,6 +789,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public string Description { get; set; }
 
             [JsonPropertyName("release_date")]
+            [JsonConverter(typeof(TolerantNullableDateTimeConverter))]
             public DateTime? ReleaseDate { get; set; }
 
             [JsonPropertyName("rating")]
@@ -826,6 +829,7 @@ namespace NzbDrone.Core.MetadataSource.Hardcover
             public int? Pages { get; set; }
 
             [JsonPropertyName("release_date")]
+            [JsonConverter(typeof(TolerantNullableDateTimeConverter))]
             public DateTime? ReleaseDate { get; set; }
 
             [JsonPropertyName("publisher")]
