@@ -13,7 +13,7 @@ using NzbDrone.Core.MediaCover;
 
 namespace NzbDrone.Core.MetadataSource.Hardcover
 {
-    public partial class HardcoverProxy : IProvideAuthorInfo, IProvideBookInfo, ISearchForNewBook, ISearchForNewAuthor, ISearchForNewEntity
+    public partial class HardcoverProxy : IProvideAuthorInfo, IProvideBookInfo, ISearchForNewBook, ISearchForNewAuthor, ISearchForNewEntity, IProvideAuthorBibliography
     {
         private const string IdPrefix = "hc:";
 
